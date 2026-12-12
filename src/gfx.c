@@ -1,6 +1,8 @@
 // Modified by ByteBoard contributors, 2024: interrupt in-progress animation when a new one arrives
 // Modified by ByteBoard contributors, 2026: free decoder on errors, back off after failed draws, check allocations
 // Modified by ByteBoard contributors, 2026: boot splash, transitions, finish a full loop before switching, skip unchanged images
+// Modified by ByteBoard contributors, 2026: playback options from the server, readiness for the next image, show-now
+// Modified by ByteBoard contributors, 2026: splash styles and a padlock finale; log late frames
 
 #include <esp_log.h>
 #include <freertos/FreeRTOS.h>
@@ -13,6 +15,7 @@
 
 #include "display.h"
 #include "effects.h"
+#include "gfx.h"
 
 static const char *TAG = "gfx";
 
@@ -23,16 +26,14 @@ static const char *TAG = "gfx";
 // How long to wait before retrying after an image fails to decode or draw.
 #define GFX_ERROR_BACKOFF_MS 1000
 
-// An image plays through at least once before a newer one replaces it, unless
-// it has already been showing this long (so one very long animation can't
-// hold the display indefinitely).
-#define GFX_MAX_HOLD_MS 60000
 
 // How long a still image counts as one "loop".
 #define GFX_STILL_IMAGE_MS 1000
 
+// A frame shown this much later than its animation asked for counts as late.
+#define GFX_LATE_MS 15
+
 #define GFX_SPLASH_FRAME_MS 33      // ~30 fps
-#define GFX_TRANSITION_MS 500
 #define GFX_TRANSITION_FRAME_MS 20  // ~50 fps
 
 #define W DISPLAY_WIDTH
@@ -46,9 +47,34 @@ struct gfx_state {
   // Bumped whenever a different image arrives. Read without the mutex while
   // playing, to notice a new image, so it must be volatile.
   volatile int counter;
+  // The newest image should replace the current one at once, without
+  // waiting for it to finish a loop.
+  volatile bool immediate;
 };
 
 static struct gfx_state *_state = NULL;
+
+// Playback options; plain ints, written by gfx_set_options from another task.
+static volatile int s_max_hold_ms = GFX_DEFAULT_MAX_HOLD_MS;
+static volatile int s_transition = GFX_TRANSITION_RANDOM;
+static volatile int s_transition_ms = GFX_DEFAULT_TRANSITION_MS;
+
+// The splash's padlock (enum effects_lock) and when it entered that state.
+static volatile int s_lock_state = EFFECTS_LOCK_NONE;
+static volatile TickType_t s_lock_since = 0;
+
+// The splash style (enum effects_splash).
+static volatile int s_splash = EFFECTS_SPLASH_PLASMA;
+
+// A replay of the splash finale requested over USB (gfx_demo_lock).
+static volatile int s_demo_state = EFFECTS_LOCK_NONE;
+static volatile bool s_demo_pending = false;
+
+// What's on the panel, for gfx_ready_for_next. Guarded by s_play_lock.
+static portMUX_TYPE s_play_lock = portMUX_INITIALIZER_UNLOCKED;
+static int s_play_counter = 0;
+static int s_play_loops = 0;
+static TickType_t s_play_started = 0;
 
 // Frames (RGB) used only by the graphics task.
 static uint8_t s_shown[EFFECTS_FRAME_BYTES];  // what's on the panel now
@@ -63,6 +89,7 @@ struct playback {
 };
 
 static void gfx_loop(void *arg);
+static void show(const uint8_t *rgb);
 
 int gfx_initialize(void) {
   // Only initialize once
@@ -105,7 +132,96 @@ int gfx_initialize(void) {
   return 0;
 }
 
+void gfx_set_lock(int state) {
+  if (state == s_lock_state) return;
+  s_lock_since = xTaskGetTickCount();
+  s_lock_state = state;
+}
+
+// While the padlock's animation plays, the splash stays up.
+static bool lock_holds_splash(void) {
+  int state = s_lock_state;
+  return state != EFFECTS_LOCK_NONE &&
+         xTaskGetTickCount() - s_lock_since <
+             pdMS_TO_TICKS(effects_lock_duration((enum effects_lock)state));
+}
+
+void gfx_set_splash(int kind) {
+  if (kind >= 0 && kind < EFFECTS_SPLASH_COUNT) s_splash = kind;
+}
+
+void gfx_demo_lock(int state) {
+  s_demo_state = state;
+  s_demo_pending = true;
+}
+
+// Plays the splash and its padlock finale once, then returns.
+static void play_demo(void) {
+  int state = s_demo_state;
+  s_demo_pending = false;
+  ESP_LOGI(TAG, "Demo: %s splash with %s padlock",
+           effects_splash_name((enum effects_splash)s_splash),
+           state == EFFECTS_LOCK_SECURE ? "secure" : "insecure");
+  const uint32_t before = 1500;  // some plain splash first, as while connecting
+  uint32_t total = before + effects_lock_duration((enum effects_lock)state);
+  TickType_t start = xTaskGetTickCount(), tick = start;
+  for (;;) {
+    uint32_t ms = (xTaskGetTickCount() - start) * portTICK_PERIOD_MS;
+    if (ms >= total || s_demo_pending) break;
+    effects_splash((enum effects_splash)s_splash, s_frame, ms + 800);  // no fade-in
+    if (ms >= before) {
+      effects_lock(s_frame, (enum effects_lock)state, ms - before);
+    }
+    show(s_frame);
+    xTaskDelayUntil(&tick, pdMS_TO_TICKS(GFX_SPLASH_FRAME_MS));
+  }
+}
+
+void gfx_set_options(int max_hold_ms, int transition, int transition_ms) {
+  s_max_hold_ms = max_hold_ms;
+  s_transition = transition;
+  s_transition_ms = transition_ms;
+}
+
+bool gfx_ready_for_next(int dwell_ms) {
+  if (_state == NULL) {
+    return false;
+  }
+  portENTER_CRITICAL(&s_play_lock);
+  int counter = s_play_counter, loops = s_play_loops;
+  TickType_t started = s_play_started;
+  portEXIT_CRITICAL(&s_play_lock);
+
+  if (counter == 0) {
+    return true;  // nothing received yet
+  }
+  if (_state->counter != counter) {
+    return false;  // the last image is still waiting to go on
+  }
+  TickType_t shown = xTaskGetTickCount() - started;
+  if (shown < pdMS_TO_TICKS(dwell_ms)) {
+    return false;
+  }
+  return loops >= 1 || shown >= pdMS_TO_TICKS(s_max_hold_ms);
+}
+
+static void set_playing(int counter, int loops, TickType_t started) {
+  portENTER_CRITICAL(&s_play_lock);
+  s_play_counter = counter;
+  s_play_loops = loops;
+  s_play_started = started;
+  portEXIT_CRITICAL(&s_play_lock);
+}
+
+int gfx_update_now(const void *webp, size_t len) {
+  return gfx_update_ex(webp, len, true);
+}
+
 int gfx_update(const void *webp, size_t len) {
+  return gfx_update_ex(webp, len, false);
+}
+
+int gfx_update_ex(const void *webp, size_t len, bool immediate) {
   if (pdTRUE != xSemaphoreTake(_state->mutex, portMAX_DELAY)) {
     ESP_LOGE(TAG, "Could not take gfx mutex");
     return 1;
@@ -132,8 +248,9 @@ int gfx_update(const void *webp, size_t len) {
   }
   memcpy(_state->buf, webp, len);
   _state->len = len;
+  _state->immediate = immediate;
   _state->counter++;
-  ESP_LOGI(TAG, "New image (%d bytes)", len);
+  ESP_LOGI(TAG, "New image (%d bytes)%s", len, immediate ? ", showing now" : "");
 
   xSemaphoreGive(_state->mutex);
   return 0;
@@ -168,10 +285,17 @@ static void to_panel(const uint8_t *rgba, int cw, int ch, uint8_t *out) {
 
 // Animates from what's on the panel now (s_shown) to `to`.
 static void transition_to(const uint8_t *to) {
-  enum effects_transition kind = effects_random_transition();
+  int choice = s_transition;
+  int ms = s_transition_ms;
+  if (choice == GFX_TRANSITION_NONE || ms <= 0) {
+    return;
+  }
+  enum effects_transition kind = choice == GFX_TRANSITION_RANDOM
+                                     ? effects_random_transition()
+                                     : (enum effects_transition)choice;
   ESP_LOGI(TAG, "Transition: %s", effects_transition_name(kind));
 
-  const TickType_t span = pdMS_TO_TICKS(GFX_TRANSITION_MS);
+  const TickType_t span = pdMS_TO_TICKS(ms);
   TickType_t start = xTaskGetTickCount();
   TickType_t tick = start;
   for (;;) {
@@ -187,10 +311,10 @@ static bool may_switch(const struct playback *pb) {
   if (_state->counter == pb->counter) {
     return false;  // nothing new
   }
-  if (pb->loops >= 1) {
+  if (pb->loops >= 1 || _state->immediate) {
     return true;
   }
-  return xTaskGetTickCount() - pb->started >= pdMS_TO_TICKS(GFX_MAX_HOLD_MS);
+  return xTaskGetTickCount() - pb->started >= pdMS_TO_TICKS(s_max_hold_ms);
 }
 
 // Plays one loop of the image. Returns 1 if the loop completed, 0 if it was
@@ -222,11 +346,14 @@ static int play_webp(const uint8_t *buf, size_t len,
   int lastTimestamp = 0;
   int delay = 0;
   TickType_t frameTick = xTaskGetTickCount();
+  // Frames shown later than the animation asked for, to spot stutter.
+  int late = 0;
+  TickType_t worst = 0;
 
   for (int j = 0; j < animation.frame_count; j++) {
     // Don't check right after switching: the new image's first frame comes
     // in through the transition.
-    if (!(j == 0 && transition) && may_switch(pb)) {
+    if (s_demo_pending || (!(j == 0 && transition) && may_switch(pb))) {
       WebPAnimDecoderDelete(decoder);
       return 0;
     }
@@ -241,7 +368,14 @@ static int play_webp(const uint8_t *buf, size_t len,
     to_panel(pix, animation.canvas_width, animation.canvas_height, s_frame);
 
     if (delay > 0) {
-      xTaskDelayUntil(&frameTick, pdMS_TO_TICKS(delay));
+      TickType_t due = frameTick + pdMS_TO_TICKS(delay);
+      if (xTaskDelayUntil(&frameTick, pdMS_TO_TICKS(delay)) == pdFALSE) {
+        TickType_t behind = xTaskGetTickCount() - due;
+        if (behind > pdMS_TO_TICKS(GFX_LATE_MS)) {
+          late++;
+          if (behind > worst) worst = behind;
+        }
+      }
     }
     if (j == 0 && transition) {
       transition_to(s_frame);
@@ -256,6 +390,10 @@ static int play_webp(const uint8_t *buf, size_t len,
   }
   if (animation.frame_count == 1) {
     xTaskDelayUntil(&frameTick, pdMS_TO_TICKS(GFX_STILL_IMAGE_MS));
+  }
+  if (late > 0) {
+    ESP_LOGW(TAG, "%d of %d frames late, worst by %d ms", late,
+             animation.frame_count, (int)(worst * portTICK_PERIOD_MS));
   }
 
   WebPAnimDecoderDelete(decoder);
@@ -276,7 +414,7 @@ static void gfx_loop(void *arg) {
 
   for (;;) {
     // We're between loops here, so a newer image (if any) may take over.
-    if (_state->counter != pb.counter) {
+    if (_state->counter != pb.counter && !(webp == NULL && lock_holds_splash())) {
       if (pdTRUE != xSemaphoreTake(_state->mutex, portMAX_DELAY)) {
         ESP_LOGE(TAG, "Could not take gfx mutex");
         vTaskDelay(pdMS_TO_TICKS(GFX_ERROR_BACKOFF_MS));
@@ -304,6 +442,8 @@ static void gfx_loop(void *arg) {
         pb.counter = _state->counter;
         pb.loops = 0;
         pb.started = xTaskGetTickCount();
+        _state->immediate = false;
+        set_playing(pb.counter, pb.loops, pb.started);
         transition = true;
       }
       xSemaphoreGive(_state->mutex);
@@ -312,10 +452,19 @@ static void gfx_loop(void *arg) {
       }
     }
 
+    if (s_demo_pending) {
+      play_demo();
+      transition = true;  // back into the image
+      continue;
+    }
+
     // Nothing received yet: show the splash, one frame per pass.
     if (webp == NULL) {
-      uint32_t ms = (xTaskGetTickCount() - splashStart) * portTICK_PERIOD_MS;
-      effects_splash(s_frame, ms);
+      TickType_t now = xTaskGetTickCount();
+      uint32_t ms = (now - splashStart) * portTICK_PERIOD_MS;
+      effects_splash((enum effects_splash)s_splash, s_frame, ms);
+      effects_lock(s_frame, (enum effects_lock)s_lock_state,
+                   (now - s_lock_since) * portTICK_PERIOD_MS);
       show(s_frame);
       xTaskDelayUntil(&splashTick, pdMS_TO_TICKS(GFX_SPLASH_FRAME_MS));
       continue;
@@ -325,11 +474,13 @@ static void gfx_loop(void *arg) {
     transition = false;
     if (r == 1) {
       pb.loops++;
+      set_playing(pb.counter, pb.loops, pb.started);
     } else if (r < 0) {
       // E.g. the data isn't a valid WebP. Wait before retrying so this task
       // doesn't spin and flood the log.
       ESP_LOGE(TAG, "Could not draw webp");
       pb.loops++;  // let a newer image replace a broken one straight away
+      set_playing(pb.counter, pb.loops, pb.started);
       vTaskDelay(pdMS_TO_TICKS(GFX_ERROR_BACKOFF_MS));
     }
   }

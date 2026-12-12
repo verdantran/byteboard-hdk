@@ -1,6 +1,7 @@
-# Modified by ByteBoard contributors, 2026: ignore sdkconfig backups and Python caches; drop Tidbyt reset firmware folder
+# Modified by ByteBoard contributors, 2026: ignore sdkconfig backups and Python caches; drop Tidbyt reset firmware folder; generated version header
 .pio
 sdkconfig.old
 sdkconfig.*.old
 .vscode
 __pycache__/
+src/version.h

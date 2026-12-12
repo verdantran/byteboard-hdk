@@ -9,9 +9,24 @@
 
 #define EFFECTS_FRAME_BYTES (DISPLAY_WIDTH * DISPLAY_HEIGHT * 3)
 
-// Renders the splash animation (a slowly shifting colour plasma) at time
-// t_ms since it started.
-void effects_splash(uint8_t *out, uint32_t t_ms);
+// Boot splash styles. All are drawn from the time alone (no state kept),
+// fading in from black over the first 0.8 s.
+enum effects_splash {
+  EFFECTS_SPLASH_PLASMA,     // slowly shifting colour plasma
+  EFFECTS_SPLASH_GREYSCALE,  // the same plasma in monochrome
+  EFFECTS_SPLASH_RIPPLES,    // raindrops on a dark pool
+  EFFECTS_SPLASH_STARFIELD,  // flying through stars
+  EFFECTS_SPLASH_FIRE,       // flickering flames
+  EFFECTS_SPLASH_COUNT,
+};
+
+// The style for a name ("plasma", "greyscale", "ripples", "starfield",
+// "fire"), or -1 if it isn't one. "random" is the caller's to handle.
+int effects_splash_from_name(const char *name);
+const char *effects_splash_name(enum effects_splash kind);
+
+// Renders a splash style at time t_ms since it started.
+void effects_splash(enum effects_splash kind, uint8_t *out, uint32_t t_ms);
 
 enum effects_transition {
   EFFECTS_CROSSFADE,
@@ -20,6 +35,21 @@ enum effects_transition {
   EFFECTS_DISSOLVE,
   EFFECTS_TRANSITION_COUNT,
 };
+
+// The padlock that ends the splash once the device knows how it's
+// connected: it rises up through the plasma and, if the connection is
+// secure, snaps shut.
+enum effects_lock {
+  EFFECTS_LOCK_NONE,      // not known yet: no lock
+  EFFECTS_LOCK_SECURE,    // TLS verified (pinned server or public CA)
+  EFFECTS_LOCK_INSECURE,  // plain HTTP
+};
+
+// How long the animation for a state takes; the splash stays up until then.
+uint32_t effects_lock_duration(enum effects_lock state);
+
+// Draws the padlock over a splash frame, t_ms after it entered this state.
+void effects_lock(uint8_t *out, enum effects_lock state, uint32_t t_ms);
 
 // Picks a transition at random.
 enum effects_transition effects_random_transition(void);

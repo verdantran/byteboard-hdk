@@ -8,7 +8,14 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include <hal/usb_serial_jtag_ll.h>
+#include <mbedtls/base64.h>
+#include <mbedtls/pem.h>
+#include <mbedtls/sha256.h>
+#include <mbedtls/x509_crt.h>
 #include <nvs.h>
+
+#include "effects.h"
+#include "gfx.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -18,10 +25,20 @@ static const char *TAG = "config";
 #define KEY_SSID "ssid"
 #define KEY_PASSWORD "password"
 #define KEY_URL "url"
+#define KEY_SERVER "server"
+#define KEY_TOKEN "token"
+#define KEY_CERT "cert"
+#define KEY_SPLASH "splash"
 
-#define CONSOLE_TASK_STACK_SIZE 4096
+#define TOKEN_PREFIX "bbd_"
+
+#define CONSOLE_TASK_STACK_SIZE 8192  // certificate parsing needs room
 #define CONSOLE_TASK_PRIO 1
-#define CONSOLE_LINE_MAX (CONFIG_URL_MAX_LEN + 16)
+// Long enough for "set cert <base64 DER>".
+#define CONSOLE_LINE_MAX 1600
+
+#define PEM_BEGIN "-----BEGIN CERTIFICATE-----\n"
+#define PEM_END "-----END CERTIFICATE-----\n"
 
 // Every reply starts with this prefix so tools/configure.py can pick replies
 // out from the normal log output.
@@ -60,13 +77,45 @@ int config_load(struct device_config *cfg) {
   int ret = load_str(nvs, KEY_SSID, cfg->ssid, sizeof(cfg->ssid));
   ret |= load_str(nvs, KEY_PASSWORD, cfg->password, sizeof(cfg->password));
   ret |= load_str(nvs, KEY_URL, cfg->url, sizeof(cfg->url));
+  ret |= load_str(nvs, KEY_SERVER, cfg->server, sizeof(cfg->server));
+  ret |= load_str(nvs, KEY_TOKEN, cfg->token, sizeof(cfg->token));
+  ret |= load_str(nvs, KEY_CERT, cfg->cert, sizeof(cfg->cert));
+  ret |= load_str(nvs, KEY_SPLASH, cfg->splash, sizeof(cfg->splash));
   nvs_close(nvs);
   return ret;
 }
 
+bool config_is_paired(const struct device_config *cfg) {
+  return cfg->server[0] != '\0' && cfg->token[0] != '\0' &&
+         cfg->cert[0] != '\0';
+}
+
 bool config_is_complete(const struct device_config *cfg) {
   // The password may be empty for an open network.
-  return cfg->ssid[0] != '\0' && cfg->url[0] != '\0';
+  return cfg->ssid[0] != '\0' &&
+         (cfg->url[0] != '\0' || config_is_paired(cfg));
+}
+
+// Writes the certificate's SHA-256 as "AB:CD:..." (96 bytes with the NUL).
+static void fingerprint(const unsigned char *der, size_t len, char out[96]) {
+  unsigned char sum[32];
+  mbedtls_sha256(der, len, sum, 0);
+  for (int i = 0; i < 32; i++) {
+    sprintf(out + i * 3, i < 31 ? "%02X:" : "%02X", sum[i]);
+  }
+}
+
+// Fingerprint of a stored PEM certificate, or 1 if it doesn't parse.
+static int pem_fingerprint(const char *pem, char out[96]) {
+  mbedtls_x509_crt crt;
+  mbedtls_x509_crt_init(&crt);
+  int ret = mbedtls_x509_crt_parse(&crt, (const unsigned char *)pem,
+                                   strlen(pem) + 1);
+  if (ret == 0) {
+    fingerprint(crt.raw.p, crt.raw.len, out);
+  }
+  mbedtls_x509_crt_free(&crt);
+  return ret != 0;
 }
 
 // Returns NULL if value is acceptable for key, otherwise a reason.
@@ -99,6 +148,9 @@ static const char *validate(const char *key, const char *value) {
   }
 
   if (strcmp(key, KEY_URL) == 0) {
+    if (len == 0) {
+      return NULL;  // Removes it.
+    }
     if (strncmp(value, "http://", 7) != 0 &&
         strncmp(value, "https://", 8) != 0) {
       return "url must start with http:// or https://";
@@ -109,7 +161,128 @@ static const char *validate(const char *key, const char *value) {
     return NULL;
   }
 
-  return "unknown setting (use ssid, password or url)";
+  if (strcmp(key, KEY_SERVER) == 0) {
+    if (len == 0) {
+      return NULL;
+    }
+    // Paired devices only ever talk to the server over TLS.
+    if (strncmp(value, "https://", 8) != 0) {
+      return "server must start with https://";
+    }
+    if (len > CONFIG_SERVER_MAX_LEN) {
+      return "server is too long";
+    }
+    if (value[len - 1] == '/' || strchr(value + 8, '/') != NULL) {
+      return "server is just https://host:port, without a path";
+    }
+    return NULL;
+  }
+
+  if (strcmp(key, KEY_TOKEN) == 0) {
+    if (len == 0) {
+      return NULL;
+    }
+    if (len != CONFIG_TOKEN_LEN ||
+        strncmp(value, TOKEN_PREFIX, strlen(TOKEN_PREFIX)) != 0) {
+      return "token must be the bbd_... token from the dashboard";
+    }
+    for (size_t i = strlen(TOKEN_PREFIX); i < len; i++) {
+      if (!isxdigit((unsigned char)value[i])) {
+        return "token must be the bbd_... token from the dashboard";
+      }
+    }
+    return NULL;
+  }
+
+  if (strcmp(key, KEY_CERT) == 0) {
+    return NULL;  // Checked when it's decoded.
+  }
+
+  if (strcmp(key, KEY_SPLASH) == 0) {
+    if (len == 0 || strcmp(value, "random") == 0 ||
+        effects_splash_from_name(value) >= 0) {
+      return NULL;
+    }
+    return "splash must be plasma, greyscale, ripples, starfield, fire or random";
+  }
+
+  return "unknown setting (use ssid, password, url, server, token, cert or splash)";
+}
+
+static esp_err_t save(const char *key, const char *value) {
+  nvs_handle_t nvs;
+  esp_err_t err = nvs_open(NVS_NAMESPACE, NVS_READWRITE, &nvs);
+  if (err == ESP_OK) {
+    if (value[0] == '\0' && strcmp(key, KEY_PASSWORD) != 0 &&
+        strcmp(key, KEY_SSID) != 0) {
+      err = nvs_erase_key(nvs, key);
+      if (err == ESP_ERR_NVS_NOT_FOUND) err = ESP_OK;
+    } else {
+      err = nvs_set_str(nvs, key, value);
+    }
+    if (err == ESP_OK) {
+      err = nvs_commit(nvs);
+    }
+    nvs_close(nvs);
+  }
+  return err;
+}
+
+int config_save_splash(const char *name) {
+  if (validate(KEY_SPLASH, name) != NULL) return 1;
+  return save(KEY_SPLASH, name) != ESP_OK;
+}
+
+// "set cert <base64 DER>": the server's certificate, which the device will
+// trust and nothing else. It's sent as one line of base64 because the
+// console reads a line at a time, and stored as PEM, which TLS wants.
+static void cmd_set_cert(const char *b64) {
+  static unsigned char der[CONFIG_CERT_DER_MAX];
+  static char pem[CONFIG_CERT_MAX_LEN + 1];
+
+  if (b64[0] == '\0') {
+    esp_err_t err = save(KEY_CERT, "");
+    if (err != ESP_OK) {
+      printf(REPLY_ERR "could not remove cert: %s\n", esp_err_to_name(err));
+    } else {
+      printf(REPLY_OK "cert removed\n");
+    }
+    return;
+  }
+
+  size_t der_len = 0;
+  if (mbedtls_base64_decode(der, sizeof(der), &der_len,
+                            (const unsigned char *)b64, strlen(b64)) != 0) {
+    printf(REPLY_ERR "cert must be the certificate as base64 DER\n");
+    return;
+  }
+
+  // Make sure it really is a certificate before trusting it.
+  mbedtls_x509_crt crt;
+  mbedtls_x509_crt_init(&crt);
+  int ret = mbedtls_x509_crt_parse_der(&crt, der, der_len);
+  mbedtls_x509_crt_free(&crt);
+  if (ret != 0) {
+    printf(REPLY_ERR "that is not a valid certificate (-0x%04x)\n", -ret);
+    return;
+  }
+
+  size_t pem_len = 0;
+  if (mbedtls_pem_write_buffer(PEM_BEGIN, PEM_END, der, der_len,
+                               (unsigned char *)pem, sizeof(pem),
+                               &pem_len) != 0) {
+    printf(REPLY_ERR "certificate is too large\n");
+    return;
+  }
+
+  esp_err_t err = save(KEY_CERT, pem);
+  if (err != ESP_OK) {
+    printf(REPLY_ERR "could not save cert: %s\n", esp_err_to_name(err));
+    return;
+  }
+  char fp[96];
+  fingerprint(der, der_len, fp);
+  printf(REPLY_OK "cert saved, sha256 %s\n", fp);
 }
 
 static void cmd_set(const char *key, const char *value) {
@@ -118,27 +291,28 @@ static void cmd_set(const char *key, const char *value) {
     printf(REPLY_ERR "%s\n", problem);
     return;
   }
-
-  nvs_handle_t nvs;
-  esp_err_t err = nvs_open(NVS_NAMESPACE, NVS_READWRITE, &nvs);
-  if (err == ESP_OK) {
-    err = nvs_set_str(nvs, key, value);
-    if (err == ESP_OK) {
-      err = nvs_commit(nvs);
-    }
-    nvs_close(nvs);
+  if (strcmp(key, KEY_CERT) == 0) {
+    cmd_set_cert(value);
+    return;
   }
+
+  esp_err_t err = save(key, value);
   if (err != ESP_OK) {
     printf(REPLY_ERR "could not save %s: %s\n", key, esp_err_to_name(err));
     return;
   }
 
-  // Never echo the password back.
-  printf(REPLY_OK "%s saved\n", key);
+  if (strcmp(key, KEY_SPLASH) == 0 && strcmp(value, "random") != 0) {
+    int kind = effects_splash_from_name(value);
+    gfx_set_splash(kind >= 0 ? kind : EFFECTS_SPLASH_PLASMA);
+  }
+
+  // Never echo the password or token back.
+  printf(REPLY_OK "%s %s\n", key, value[0] || !strcmp(key, KEY_PASSWORD) ? "saved" : "removed");
 }
 
 static void cmd_show(void) {
-  struct device_config cfg;
+  static struct device_config cfg;  // large (the cert); keep it off the stack
   if (config_load(&cfg)) {
     printf(REPLY_ERR "could not read settings\n");
     return;
@@ -146,6 +320,19 @@ static void cmd_show(void) {
   printf(REPLY_OK "ssid: %s\n", cfg.ssid[0] ? cfg.ssid : "(not set)");
   printf(REPLY_OK "password: %s\n", cfg.password[0] ? "(set)" : "(not set)");
   printf(REPLY_OK "url: %s\n", cfg.url[0] ? cfg.url : "(not set)");
+  printf(REPLY_OK "server: %s\n", cfg.server[0] ? cfg.server : "(not set)");
+  printf(REPLY_OK "token: %s\n", cfg.token[0] ? "(set)" : "(not set)");
+  char fp[96];
+  if (!cfg.cert[0]) {
+    printf(REPLY_OK "cert: (not set)\n");
+  } else if (pem_fingerprint(cfg.cert, fp)) {
+    printf(REPLY_OK "cert: (unreadable)\n");
+  } else {
+    printf(REPLY_OK "cert: sha256 %s\n", fp);
+  }
+  printf(REPLY_OK "splash: %s\n", cfg.splash[0] ? cfg.splash : "plasma (default)");
+  printf(REPLY_OK "mode: %s\n", config_is_paired(&cfg) ? "paired" : "legacy");
+  // Always last: tools/configure.py reads up to this line.
   printf(REPLY_OK "complete: %s\n", config_is_complete(&cfg) ? "yes" : "no");
 }
 
@@ -171,7 +358,13 @@ static void cmd_help(void) {
   printf(REPLY_OK "  show                  show current settings\n");
   printf(REPLY_OK "  set ssid <name>       set WiFi network name\n");
   printf(REPLY_OK "  set password <pass>   set WiFi password (blank = open)\n");
-  printf(REPLY_OK "  set url <url>         set image URL (http/https)\n");
+  printf(REPLY_OK "  set url <url>         set image URL (http/https), unpaired\n");
+  printf(REPLY_OK "  set server <url>      pair: server's https://host:port\n");
+  printf(REPLY_OK "  set token <token>     pair: device token from the dashboard\n");
+  printf(REPLY_OK "  set cert <base64>     pair: server certificate (DER, base64)\n");
+  printf(REPLY_OK "  set splash <style>    plasma, greyscale, ripples, starfield, fire, random\n");
+  printf(REPLY_OK "  set <key>             (no value) removes url/server/token/cert/splash\n");
+  printf(REPLY_OK "  demo secure|insecure  replay the splash's padlock finale\n");
   printf(REPLY_OK "  clear                 erase all settings\n");
   printf(REPLY_OK "  reboot                restart to apply changes\n");
 }
@@ -197,6 +390,11 @@ static void handle_line(char *line) {
     cmd_show();
   } else if (strcmp(line, "clear") == 0) {
     cmd_clear();
+  } else if (strcmp(line, "demo secure") == 0 ||
+             strcmp(line, "demo insecure") == 0) {
+    gfx_demo_lock(strcmp(line, "demo secure") == 0 ? EFFECTS_LOCK_SECURE
+                                                   : EFFECTS_LOCK_INSECURE);
+    printf(REPLY_OK "playing\n");
   } else if (strcmp(line, "reboot") == 0) {
     printf(REPLY_OK "rebooting\n");
     fflush(stdout);

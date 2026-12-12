@@ -1,4 +1,4 @@
-<!-- Modified by ByteBoard contributors, 2026: rewritten for the MatrixPortal S3 fork -->
+<!-- Modified by ByteBoard contributors, 2026: rewritten for the MatrixPortal S3 fork; pairing with a ByteBoard server; splash styles -->
 # Hardware Development Kit (ByteBoard fork)
 [![Build](https://img.shields.io/github/actions/workflow/status/verdantran/byteboard-hdk/build.yaml?branch=main&style=flat-square)](https://github.com/verdantran/byteboard-hdk/actions/workflows/build.yaml)
 
@@ -39,22 +39,53 @@ If the board stays in bootloader mode after flashing, press its RESET button.
 Then set your WiFi network, password and image URL. They are stored on the
 device and kept when you reflash, so this is only needed once:
 ```
-~/.platformio/penv/bin/python tools/configure.py --port /dev/ttyACM0
+~/.platformio/penv/bin/python tools/configure.py
 ```
+The board is found automatically (pass `--port` if you have more than one).
 The password is typed without being shown, and the device never prints it.
 Use `--show` to see the current settings. You can also type `help` in a serial
 monitor for the underlying commands.
 
+### Pairing with a ByteBoard server
+With a [ByteBoard API](https://github.com/verdantran/ByteBoardAPI) server, pair
+the device instead of giving it an image URL. A paired device:
+- talks to the server over HTTPS, trusting only that server's own certificate;
+- identifies itself with its own token, which you can revoke from the dashboard;
+- picks up brightness and playback changes, and skips or "show now" from the
+  dashboard, within a second or two.
+
+In the dashboard, open Settings → Devices, choose **Pair a device**, then run:
+```
+~/.platformio/penv/bin/python tools/configure.py --server https://<server>:3443
+```
+It shows the fingerprint of the certificate the server presented. Check it
+matches the one in the dashboard before you accept: that's what stops anything
+else on your network from posing as the server. Then paste the token when
+asked; it isn't shown. Use `--unpair` to go back to the image URL.
+
 ## Display behaviour
 - From power-on until the first image arrives (or while the device isn't
-  configured), an animated colour splash plays.
-- The device downloads the image URL every 10 seconds. A different image
-  replaces the current one only after the current one has played through at
-  least once (so long animations aren't cut short), up to a limit of 60
+  configured), an animated splash plays: plasma, greyscale plasma, ripples,
+  starfield or fire, or a random one each start. A paired device takes the
+  style from the server (Settings → Playback) and keeps it for its next start;
+  you can also set it with `set splash <style>` in a serial monitor.
+- Once the device knows how it's connected, a padlock surfaces through the
+  splash. If the connection is secure (a paired server's pinned certificate,
+  or a verified `https://` image URL) it snaps shut and turns green, with a
+  green pulse; over plain `http://` it stays open and turns red. Then the first
+  image comes in. Type `demo secure` or `demo insecure` in a serial monitor to
+  see either again.
+- Unpaired, the device downloads the image URL every 10 seconds. A different
+  image replaces the current one only after the current one has played through
+  at least once (so long animations aren't cut short), up to a limit of 60
   seconds. Identical downloads are ignored, so a repeating animation isn't
   restarted.
-- Images change with a short transition, picked at random: crossfade, push
-  left, slide up or dissolve.
+- Paired, it asks the server for the next app once the current one has shown
+  for the server's "time per app" and played through at least once. The time
+  per app, the 60-second limit and the transition are all set in the
+  dashboard.
+- Images change with a short transition, by default picked at random:
+  crossfade, push left, slide up or dissolve.
 
 ## Brightness
 If the image URL's response includes an `X-Brightness` header (a whole number
