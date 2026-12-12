@@ -1,14 +1,14 @@
-# Hardware Development Kit
+<!-- Modified by ByteBoard contributors, 2026: rewritten for the MatrixPortal S3 fork -->
+# Hardware Development Kit (ByteBoard fork)
+[![Build](https://img.shields.io/github/actions/workflow/status/verdantran/hdk/build.yaml?branch=main&style=flat-square)](https://github.com/verdantran/hdk/actions/workflows/build.yaml)
 
-> **This is an unofficial fork of [tidbyt/hdk](https://github.com/tidbyt/hdk)** that adds support for the Adafruit MatrixPortal S3. It is not affiliated with or endorsed by Tidbyt. The badges and links below refer to the upstream project. Changes made in this fork are marked with a "Modified by ByteBoard contributors" notice at the top of each affected file.
-[![Docs](https://img.shields.io/badge/docs-tidbyt.dev-blue?style=flat-square)](https://tidbyt.dev)
-[![Build Status](https://img.shields.io/github/actions/workflow/status/tidbyt/hdk/main.yaml?style=flat-square)](https://github.com/tidbyt/hdk/actions/workflows/main.yaml)
-[![Discourse](https://img.shields.io/discourse/status?server=https%3A%2F%2Fdiscuss.tidbyt.com&style=flat-square)](https://discuss.tidbyt.com/)
-[![Discord Server](https://img.shields.io/discord/928484660785336380?style=flat-square)](https://discord.gg/r45MXG4kZc)
+> **This is an unofficial fork of [tidbyt/hdk](https://github.com/tidbyt/hdk)**
+> for the Adafruit MatrixPortal S3. It is not affiliated with or endorsed by
+> Tidbyt. Changes made in this fork are marked with a "Modified by ByteBoard
+> contributors" notice at the top of each affected file.
 
-This repository contains a community supported firmware for the Tidbyt hardware 🤓. 
-
-![social banner](./docs/assets/social.png)
+Community firmware that shows animated WebP images, fetched from a URL, on a
+64×32 LED matrix.
 
 ## Hardware
 This fork targets the [Adafruit MatrixPortal S3][3] driving a 64×32 HUB75 LED
@@ -68,6 +68,10 @@ To check the output of your running firmware, run the following:
 ```
 pio device monitor
 ```
+
+## Contributing
+See [CONTRIBUTING](docs/CONTRIBUTING.md), [SUPPORT](docs/SUPPORT.md) and
+[SECURITY](docs/SECURITY.md).
 
 [1]: https://github.com/tidbyt/pixlet
 [2]: https://docs.platformio.org/en/latest/core/installation/index.html

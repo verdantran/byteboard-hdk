@@ -1,3 +1,4 @@
+# Modified by ByteBoard contributors, 2026: ignore sdkconfig backups and Python caches; drop Tidbyt reset firmware folder
 .pio
 sdkconfig.old
 sdkconfig.*.old

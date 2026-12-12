@@ -1,3 +1,4 @@
+<!-- Modified by ByteBoard contributors, 2026: enforcement contact -->
 # Contributor Covenant Code of Conduct
 
 ## Our Pledge
@@ -59,8 +60,8 @@ representative at an online or offline event.
 ## Enforcement
 
 Instances of abusive, harassing, or otherwise unacceptable behavior may be
-reported to the community leaders responsible for enforcement at
-community@tidbyt.com.
+reported privately to the project maintainer,
+[@verdantran](https://github.com/verdantran) on GitHub.
 All complaints will be reviewed and investigated promptly and fairly.
 
 All community leaders are obligated to respect the privacy and security of the
