@@ -7,6 +7,7 @@
 #include <esp_vfs_dev.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
+#include <hal/usb_serial_jtag_ll.h>
 #include <nvs.h>
 #include <stdio.h>
 #include <string.h>
@@ -254,6 +255,15 @@ int config_console_start(void) {
   // Use the USB serial driver so we can read input. Log output keeps going
   // to USB too, now through the driver; if no computer is reading, the
   // driver drops output rather than blocking.
+  // Workaround for an ESP-IDF 4.4 driver bug: installing the driver clears
+  // the "packet received" interrupt without reading the packet. Anything the
+  // computer sent during boot would then sit in the hardware FIFO, which
+  // blocks all further input until the next reset. Discard it first.
+  uint8_t discard[64];
+  while (usb_serial_jtag_ll_rxfifo_data_available()) {
+    usb_serial_jtag_ll_read_rxfifo(discard, sizeof(discard));
+  }
+
   usb_serial_jtag_driver_config_t usb_cfg =
       USB_SERIAL_JTAG_DRIVER_CONFIG_DEFAULT();
   esp_err_t err = usb_serial_jtag_driver_install(&usb_cfg);

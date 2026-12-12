@@ -21,19 +21,25 @@ To get started, you will need to download [PlatformIO Core][2] on your computer.
 
 Additionally, this firmware is designed to work with [Pixlet][1]. Using
 `pixlet serve`, you can serve a WebP on your local network. Take note of your
-computers IP address and replace it in the `TIDBYT_REMOTE_URL` example above.
+computer's IP address; you'll give the device this URL during setup below.
 While we had pixlet in mind, you can point this firmware at any URL that hosts
 a WebP image that is optimized for the Tidbyt display.
 
 ## Getting Started
-To flash the custom firmware on your device, run the following after replacing
-the variables with your desired information:
+Flash the firmware (no WiFi details needed; the firmware contains no secrets):
 ```
-TIDBYT_WIFI_SSID='Your WiFi' \
-TIDBYT_WIFI_PASSWORD='super-secret' \
-TIDBYT_REMOTE_URL='http://192.168.10.10:8080/api/v1/preview.webp' \
-pio run --environment tidbyt --target upload
+pio run --environment adafruit_matrixportal_esp32s3 --target upload --upload-port /dev/ttyACM0
 ```
+If the board stays in bootloader mode after flashing, press its RESET button.
+
+Then set your WiFi network, password and image URL. They are stored on the
+device and kept when you reflash, so this is only needed once:
+```
+~/.platformio/penv/bin/python tools/configure.py --port /dev/ttyACM0
+```
+The password is typed without being shown, and the device never prints it.
+Use `--show` to see the current settings. You can also type `help` in a serial
+monitor for the underlying commands.
 
 ## Monitoring Logs
 To check the output of your running firmware, run the following:
