@@ -1,5 +1,5 @@
 // Modified by ByteBoard contributors, 2024: remapped HUB75 pins and driver config for Adafruit MatrixPortal S3; added init logging
-// Modified by ByteBoard contributors, 2026: fade brightness changes; lock the panel between drawing and brightness; use panel size constants
+// Modified by ByteBoard contributors, 2026: fade brightness changes; lock the panel between drawing and brightness; use panel size constants; 1% maps to the dimmest visible level
 
 #include "display.h"
 
@@ -83,8 +83,10 @@ static void fade_loop(void *arg) {
 void display_set_brightness(int pct) {
   if (pct < 0) pct = 0;
   if (pct > 100) pct = 100;
-  int level = (pct * DISPLAY_MAX_BRIGHTNESS + 50) / 100;
-  if (pct > 0 && level < DISPLAY_MIN_BRIGHTNESS) level = DISPLAY_MIN_BRIGHTNESS;
+  // 1% is the dimmest level that still lights the panel, not level 1 (off).
+  int level = pct == 0 ? 0
+                       : DISPLAY_MIN_BRIGHTNESS +
+                             ((pct - 1) * (DISPLAY_MAX_BRIGHTNESS - DISPLAY_MIN_BRIGHTNESS) + 49) / 99;
   if (level == _target) return;
   ESP_LOGI(TAG, "brightness %d%% (level %d)", pct, level);
   _target = level;
