@@ -1,8 +1,8 @@
 // Modified by ByteBoard contributors, 2024: log free heap and PSRAM after each update
 // Modified by ByteBoard contributors, 2026: restart instead of halting if WiFi setup fails; read settings from NVS instead of build flags
 // Modified by ByteBoard contributors, 2026: apply the brightness the server asks for
+// Modified by ByteBoard contributors, 2026: splash drawn in code instead of the bundled image
 
-#include <assets.h>
 #include <esp_heap_caps.h>
 #include <esp_log.h>
 #include <esp_system.h>
@@ -41,13 +41,13 @@ void app_main(void) {
   }
 
   // Setup the display.
-  if (gfx_initialize(ASSET_NOAPPS_WEBP, ASSET_NOAPPS_WEBP_LEN)) {
+  if (gfx_initialize()) {
     ESP_LOGE(TAG, "failed to initialize gfx");
     return;
   }
   esp_register_shutdown_handler(&display_shutdown);
 
-  // Load settings. Until they're complete, show the default image and wait
+  // Load settings. Until they're complete, the splash keeps playing while we wait
   // for them to be set over USB (tools/configure.py), which reboots.
   if (config_load(&s_config)) {
     ESP_LOGE(TAG, "failed to read settings");
@@ -87,7 +87,7 @@ void app_main(void) {
     if (failed) {
       ESP_LOGE(TAG, "Failed to get webp");
     } else {
-      ESP_LOGI(TAG, "Updated webp (%d bytes)", len);
+      ESP_LOGI(TAG, "Downloaded webp (%d bytes)", len);
       ESP_LOGI(TAG, "Available heap : %d bytes | psram : %d bytes ", esp_get_free_heap_size(), heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
       gfx_update(webp, len);
       free(webp);

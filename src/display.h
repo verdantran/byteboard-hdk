@@ -1,9 +1,13 @@
-// Modified by ByteBoard contributors, 2026: brightness fading
+// Modified by ByteBoard contributors, 2026: brightness fading; panel size constants
 
 #pragma once
 
 #include <stddef.h>
 #include <stdint.h>
+
+// Panel size in pixels.
+#define DISPLAY_WIDTH 64
+#define DISPLAY_HEIGHT 32
 
 #define DISPLAY_MAX_BRIGHTNESS 100
 #define DISPLAY_MIN_BRIGHTNESS 1

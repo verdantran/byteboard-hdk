@@ -1,5 +1,5 @@
 // Modified by ByteBoard contributors, 2024: remapped HUB75 pins and driver config for Adafruit MatrixPortal S3; added init logging
-// Modified by ByteBoard contributors, 2026: fade brightness changes; lock the panel between drawing and brightness
+// Modified by ByteBoard contributors, 2026: fade brightness changes; lock the panel between drawing and brightness; use panel size constants
 
 #include "display.h"
 
@@ -101,8 +101,8 @@ int display_initialize() {
   // Initialize the panel.
   HUB75_I2S_CFG::i2s_pins pins = {R1,   G1,   BL1,  R2,   G2,  BL2, CH_A,
                                   CH_B, CH_C, CH_D, CH_E, LAT, OE,  CLK};
-  HUB75_I2S_CFG mxconfig(64,                      // width
-                         32,                      // height
+  HUB75_I2S_CFG mxconfig(DISPLAY_WIDTH,           // width
+                         DISPLAY_HEIGHT,          // height
                          1,                       // chain length
                          pins,                    // pin mapping
                          HUB75_I2S_CFG::ICN2038S,  // driver chip

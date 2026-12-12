@@ -45,6 +45,17 @@ The password is typed without being shown, and the device never prints it.
 Use `--show` to see the current settings. You can also type `help` in a serial
 monitor for the underlying commands.
 
+## Display behaviour
+- From power-on until the first image arrives (or while the device isn't
+  configured), an animated colour splash plays.
+- The device downloads the image URL every 10 seconds. A different image
+  replaces the current one only after the current one has played through at
+  least once (so long animations aren't cut short), up to a limit of 60
+  seconds. Identical downloads are ignored, so a repeating animation isn't
+  restarted.
+- Images change with a short transition, picked at random: crossfade, push
+  left, slide up or dissolve.
+
 ## Brightness
 If the image URL's response includes an `X-Brightness` header (a whole number
 from 0 to 100), the display fades to that brightness over two seconds: a
