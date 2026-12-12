@@ -1,5 +1,6 @@
 // Modified by ByteBoard contributors, 2024: more detailed logging on response buffer allocation failure
 // Modified by ByteBoard contributors, 2026: fix double free on oversized responses; reject non-200 responses
+// Modified by ByteBoard contributors, 2026: parse the X-Brightness header
 
 #include <esp_crt_bundle.h>
 #include <esp_http_client.h>
@@ -10,6 +11,7 @@
 #include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 static const char* TAG = "remote";
 
@@ -19,6 +21,7 @@ struct remote_state {
   size_t size;
   size_t max;
   bool failed;  // set once the buffer is dropped; later data is ignored
+  int brightness;  // from X-Brightness, or -1
 };
 
 #define HTTP_BUFFER_SIZE_MAX (512 * 1024)
@@ -46,6 +49,16 @@ static esp_err_t _httpCallback(esp_http_client_event_t* event) {
     case HTTP_EVENT_ON_HEADER:
       ESP_LOGD(TAG, "HTTP_EVENT_ON_HEADER, key=%s, value=%s", event->header_key,
                event->header_value);
+      if (event->user_data != NULL &&
+          strcasecmp(event->header_key, "X-Brightness") == 0) {
+        char* end;
+        long v = strtol(event->header_value, &end, 10);
+        if (end != event->header_value && *end == '\0' && v >= 0 && v <= 100) {
+          ((struct remote_state*)event->user_data)->brightness = (int)v;
+        } else {
+          ESP_LOGW(TAG, "ignoring invalid X-Brightness: %s", event->header_value);
+        }
+      }
       break;
 
     case HTTP_EVENT_ON_DATA:
@@ -118,7 +131,9 @@ static esp_err_t _httpCallback(esp_http_client_event_t* event) {
   return err;
 }
 
-int remote_get(const char* url, uint8_t** buf, size_t* len) {
+int remote_get(const char* url, uint8_t** buf, size_t* len, int* brightness) {
+  *brightness = -1;
+
   // State for processing the response
   struct remote_state state = {
       .buf = malloc(HTTP_BUFFER_SIZE_DEFAULT),
@@ -126,6 +141,7 @@ int remote_get(const char* url, uint8_t** buf, size_t* len) {
       .size = HTTP_BUFFER_SIZE_DEFAULT,
       .max = HTTP_BUFFER_SIZE_MAX,
       .failed = false,
+      .brightness = -1,
   };
 
   if (state.buf == NULL) {
@@ -157,6 +173,8 @@ int remote_get(const char* url, uint8_t** buf, size_t* len) {
     esp_http_client_cleanup(http);
     return 1;
   }
+
+  *brightness = state.brightness;
 
   // The response was too large or we ran out of memory part way through.
   if (state.failed) {

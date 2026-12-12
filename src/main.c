@@ -1,5 +1,6 @@
 // Modified by ByteBoard contributors, 2024: log free heap and PSRAM after each update
 // Modified by ByteBoard contributors, 2026: restart instead of halting if WiFi setup fails; read settings from NVS instead of build flags
+// Modified by ByteBoard contributors, 2026: apply the brightness the server asks for
 
 #include <assets.h>
 #include <esp_heap_caps.h>
@@ -78,7 +79,12 @@ void app_main(void) {
   for (;;) {
     uint8_t* webp;
     size_t len;
-    if (remote_get(s_config.url, &webp, &len)) {
+    int brightness;
+    int failed = remote_get(s_config.url, &webp, &len, &brightness);
+    if (brightness >= 0) {
+      display_set_brightness(brightness);  // fades; applies even with no new image
+    }
+    if (failed) {
       ESP_LOGE(TAG, "Failed to get webp");
     } else {
       ESP_LOGI(TAG, "Updated webp (%d bytes)", len);

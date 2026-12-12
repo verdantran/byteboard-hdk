@@ -41,6 +41,13 @@ The password is typed without being shown, and the device never prints it.
 Use `--show` to see the current settings. You can also type `help` in a serial
 monitor for the underlying commands.
 
+## Brightness
+If the image URL's response includes an `X-Brightness` header (a whole number
+from 0 to 100), the display fades to that brightness over two seconds: a
+percentage of the panel's safe maximum, where 0 turns it off. The ByteBoard API
+sends it on every response, following its brightness, quiet-hours and routine
+settings. Without the header, the brightness stays at its default.
+
 ## Monitoring Logs
 To check the output of your running firmware, run the following:
 ```
