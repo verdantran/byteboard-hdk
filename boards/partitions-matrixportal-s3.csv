@@ -1,0 +1,13 @@
+# Partition table for the Adafruit MatrixPortal S3 (8 MB flash).
+#
+# nvs and phy_init keep the offsets and sizes of the original single-app
+# layout, so settings saved on the device (WiFi, URL) survive the change.
+# Two 3 MB app slots leave room to grow and allow over-the-air updates later.
+# 0x620000-0x800000 (~1.9 MB) is left unallocated for future use.
+#
+# Name,   Type, SubType, Offset,   Size
+nvs,      data, nvs,     0x9000,   0x6000
+phy_init, data, phy,     0xf000,   0x1000
+otadata,  data, ota,     0x10000,  0x2000
+ota_0,    app,  ota_0,   0x20000,  0x300000
+ota_1,    app,  ota_1,   0x320000, 0x300000
