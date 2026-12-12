@@ -1,4 +1,6 @@
 # Hardware Development Kit
+
+> **This is an unofficial fork of [tidbyt/hdk](https://github.com/tidbyt/hdk)** that adds support for the Adafruit MatrixPortal S3. It is not affiliated with or endorsed by Tidbyt. The badges and links below refer to the upstream project. Changes made in this fork are marked with a "Modified by ByteBoard contributors" notice at the top of each affected file.
 [![Docs](https://img.shields.io/badge/docs-tidbyt.dev-blue?style=flat-square)](https://tidbyt.dev)
 [![Build Status](https://img.shields.io/github/actions/workflow/status/tidbyt/hdk/main.yaml?style=flat-square)](https://github.com/tidbyt/hdk/actions/workflows/main.yaml)
 [![Discourse](https://img.shields.io/discourse/status?server=https%3A%2F%2Fdiscuss.tidbyt.com&style=flat-square)](https://discuss.tidbyt.com/)

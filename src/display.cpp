@@ -1,3 +1,5 @@
+// Modified by ByteBoard contributors, 2024: remapped HUB75 pins and driver config for Adafruit MatrixPortal S3; added init logging
+
 #include "display.h"
 
 #include <ESP32-HUB75-MatrixPanel-I2S-DMA.h>

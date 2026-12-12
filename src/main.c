@@ -1,3 +1,5 @@
+// Modified by ByteBoard contributors, 2024: log free heap and PSRAM after each update
+
 #include <assets.h>
 #include <esp_log.h>
 #include <freertos/FreeRTOS.h>

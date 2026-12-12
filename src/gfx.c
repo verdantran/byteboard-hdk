@@ -1,3 +1,5 @@
+// Modified by ByteBoard contributors, 2024: interrupt in-progress animation when a new one arrives
+
 #include <esp_log.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
