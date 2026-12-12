@@ -1,24 +1,29 @@
 #!/usr/bin/env python3
-
-import os
+# Modified by ByteBoard contributors, 2026: stop compiling WiFi credentials and URL into the firmware
 
 Import("env")
 
+# Settings now live on the device (see tools/configure.py), so builds contain
+# no secrets. Warn anyone still passing the old environment variables.
+_OLD_VARS = ("TIDBYT_WIFI_SSID", "TIDBYT_WIFI_PASSWORD", "TIDBYT_REMOTE_URL")
+
+
 def main() -> None:
-    tidbyt_wifi_ssid = os.environ.get("TIDBYT_WIFI_SSID")
-    tidbyt_wifi_password = os.environ.get("TIDBYT_WIFI_PASSWORD")
-    tidbyt_remote_url = os.environ.get("TIDBYT_REMOTE_URL")
+    import os
+
+    stale = [v for v in _OLD_VARS if os.environ.get(v)]
+    if stale:
+        print(
+            "Warning: " + ", ".join(stale) + " are no longer used and have been "
+            "ignored. Set WiFi and URL on the device with tools/configure.py."
+        )
 
     env.Append(
-        CCFLAGS=[
-            f"-DTIDBYT_WIFI_SSID='\"{tidbyt_wifi_ssid}\"'",
-            f"-DTIDBYT_WIFI_PASSWORD='\"{tidbyt_wifi_password}\"'",
-            f"-DTIDBYT_REMOTE_URL='\"{tidbyt_remote_url}\"'",
-        ],
         CPPDEFINES=[
             "-DNO_GFX",
             "-DNO_FAST_FUNCTIONS",
         ],
     )
+
 
 main()
