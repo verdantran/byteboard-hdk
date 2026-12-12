@@ -1,9 +1,11 @@
 // Modified by ByteBoard contributors, 2024: interrupt in-progress animation when a new one arrives
+// Modified by ByteBoard contributors, 2026: free decoder on errors, back off after failed draws, check allocations
 
 #include <esp_log.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/semphr.h>
 #include <freertos/task.h>
+#include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
 #include <webp/demux.h>
@@ -16,12 +18,17 @@ static const char *TAG = "gfx";
 #define GFX_TASK_PRIO 2
 #define GFX_TASK_STACK_SIZE 4092
 
+// How long to wait before retrying after an image fails to decode or draw.
+#define GFX_ERROR_BACKOFF_MS 1000
+
 struct gfx_state {
   TaskHandle_t task;
   SemaphoreHandle_t mutex;
   void *buf;
   size_t len;
-  int counter;
+  // Bumped on every update. Read without the mutex by draw_webp to interrupt
+  // the current animation, so it must be volatile.
+  volatile int counter;
 };
 
 static struct gfx_state *_state = NULL;
@@ -38,9 +45,17 @@ int gfx_initialize(const void *webp, size_t len) {
 
   // Initialize state
   _state = calloc(1, sizeof(struct gfx_state));
-  _state->len = len;
-  _state->buf = calloc(1, len);
+  if (_state == NULL) {
+    ESP_LOGE(TAG, "Could not allocate gfx state");
+    return 1;
+  }
+  _state->buf = malloc(len);
+  if (_state->buf == NULL) {
+    ESP_LOGE(TAG, "Could not allocate gfx buffer (%d bytes)", len);
+    return 1;
+  }
   memcpy(_state->buf, webp, len);
+  _state->len = len;
 
   _state->mutex = xSemaphoreCreateMutex();
   if (_state->mutex == NULL) {
@@ -77,10 +92,17 @@ int gfx_update(const void *webp, size_t len) {
     return 1;
   }
 
-  // Update state
+  // Update state. Allocate before freeing so a failed allocation keeps the
+  // current image instead of leaving a NULL buffer.
   if (len > _state->len) {
+    void *buf = malloc(len);
+    if (buf == NULL) {
+      ESP_LOGE(TAG, "Could not allocate gfx buffer (%d bytes)", len);
+      xSemaphoreGive(_state->mutex);
+      return 1;
+    }
     free(_state->buf);
-    _state->buf = malloc(len);
+    _state->buf = buf;
   }
   memcpy(_state->buf, webp, len);
   _state->len = len;
@@ -112,14 +134,22 @@ static void gfx_loop(void *arg) {
     }
 
     // If there's new data, copy it to local buffer
+    bool allocFailed = false;
     if (counter != _state->counter) {
       if (_state->len > len) {
-        free(webp);
-        webp = malloc(_state->len);
+        void *buf = malloc(_state->len);
+        if (buf == NULL) {
+          allocFailed = true;
+        } else {
+          free(webp);
+          webp = buf;
+        }
       }
-      len = _state->len;
-      counter = _state->counter;
-      memcpy(webp, _state->buf, _state->len);
+      if (!allocFailed) {
+        len = _state->len;
+        counter = _state->counter;
+        memcpy(webp, _state->buf, _state->len);
+      }
     }
 
     // Give mutex
@@ -128,9 +158,22 @@ static void gfx_loop(void *arg) {
       continue;
     }
 
-    // Draw it
+    if (allocFailed) {
+      ESP_LOGE(TAG, "Could not allocate local gfx buffer (%d bytes)",
+               _state->len);
+      if (webp == NULL) {
+        // Nothing to show yet; wait and retry.
+        vTaskDelay(pdMS_TO_TICKS(GFX_ERROR_BACKOFF_MS));
+        continue;
+      }
+      // Otherwise keep showing the previous image and retry next loop.
+    }
+
+    // Draw it. On failure (e.g. the data isn't a valid WebP), wait before
+    // retrying so this task doesn't spin and flood the log.
     if (draw_webp(webp, len)) {
       ESP_LOGE(TAG, "Could not draw webp");
+      vTaskDelay(pdMS_TO_TICKS(GFX_ERROR_BACKOFF_MS));
     }
   }
 }
@@ -155,6 +198,7 @@ static int draw_webp(uint8_t *buf, size_t len) {
   WebPAnimInfo animation;
   if (!WebPAnimDecoderGetInfo(decoder, &animation)) {
     ESP_LOGE(TAG, "Could not get WebP animation");
+    WebPAnimDecoderDelete(decoder);
     return 1;
   }
 
@@ -175,7 +219,11 @@ static int draw_webp(uint8_t *buf, size_t len) {
 
     uint8_t *pix;
     int timestamp;
-    WebPAnimDecoderGetNext(decoder, &pix, &timestamp);
+    if (!WebPAnimDecoderGetNext(decoder, &pix, &timestamp)) {
+      ESP_LOGE(TAG, "Could not decode WebP frame %d", j);
+      WebPAnimDecoderDelete(decoder);
+      return 1;
+    }
     if (delay > 0)
       xTaskDelayUntil(&drawStartTick, pdMS_TO_TICKS(delay));
     drawStartTick = xTaskGetTickCount();

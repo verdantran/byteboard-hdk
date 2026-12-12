@@ -1,3 +1,5 @@
+// Modified by ByteBoard contributors, 2026: reconnect indefinitely with backoff; stop logging the WiFi password
+
 #include <esp_event.h>
 #include <esp_log.h>
 #include <esp_system.h>
@@ -5,24 +7,38 @@
 #include <freertos/FreeRTOS.h>
 #include <freertos/event_groups.h>
 #include <freertos/task.h>
+#include <freertos/timers.h>
 #include <lwip/err.h>
 #include <lwip/sys.h>
 #include <nvs_flash.h>
+#include <stdbool.h>
 #include <string.h>
 
 /* The event group allows multiple bits for each event, but we only care about
  * two events:
  * - we are connected to the AP with an IP
- * - we failed to connect after the maximum amount of retries */
+ * - the initial quick retries ran out (we keep retrying in the background) */
 #define WIFI_CONNECTED_BIT BIT0
 #define WIFI_FAIL_BIT BIT1
-#define WIFI_MAXIMUM_RETRY 10
+
+// Number of immediate reconnect attempts before slowing down.
+#define WIFI_FAST_RETRIES 10
+// Delay between reconnect attempts once the fast retries are used up.
+#define WIFI_RETRY_INTERVAL_MS 10000
 
 static const char* TAG = "wifi station";
 
 static int s_retry_num = 0;
 
 static EventGroupHandle_t s_wifi_event_group;
+static TimerHandle_t s_retry_timer;
+static bool s_shutting_down = false;
+
+static void _retryTimerCallback(TimerHandle_t timer) {
+  if (!s_shutting_down) {
+    esp_wifi_connect();
+  }
+}
 
 static void _wifiHandler(void* arg, esp_event_base_t event_base,
                          int32_t event_id, void* event_data) {
@@ -30,14 +46,23 @@ static void _wifiHandler(void* arg, esp_event_base_t event_base,
     esp_wifi_connect();
   } else if (event_base == WIFI_EVENT &&
              event_id == WIFI_EVENT_STA_DISCONNECTED) {
-    if (s_retry_num < WIFI_MAXIMUM_RETRY) {
-      esp_wifi_connect();
-      s_retry_num++;
-      ESP_LOGI(TAG, "retry to connect to the AP");
-    } else {
-      xEventGroupSetBits(s_wifi_event_group, WIFI_FAIL_BIT);
+    xEventGroupClearBits(s_wifi_event_group, WIFI_CONNECTED_BIT);
+    if (s_shutting_down) {
+      return;
     }
-    ESP_LOGI(TAG, "connect to the AP fail");
+    if (s_retry_num < WIFI_FAST_RETRIES) {
+      s_retry_num++;
+      ESP_LOGI(TAG, "disconnected, retrying (%d/%d)", s_retry_num,
+               WIFI_FAST_RETRIES);
+      esp_wifi_connect();
+    } else {
+      // Never give up, but slow down. A timer is used because blocking here
+      // would stall the system event loop.
+      xEventGroupSetBits(s_wifi_event_group, WIFI_FAIL_BIT);
+      ESP_LOGW(TAG, "disconnected, retrying in %d s",
+               WIFI_RETRY_INTERVAL_MS / 1000);
+      xTimerStart(s_retry_timer, 0);
+    }
   } else if (event_base == IP_EVENT && event_id == IP_EVENT_STA_GOT_IP) {
     ip_event_got_ip_t* event = (ip_event_got_ip_t*)event_data;
     ESP_LOGI(TAG, "got ip:" IPSTR, IP2STR(&event->ip_info.ip));
@@ -48,6 +73,19 @@ static void _wifiHandler(void* arg, esp_event_base_t event_base,
 
 int wifi_initialize(const char* ssid, const char* password) {
   s_wifi_event_group = xEventGroupCreate();
+  if (s_wifi_event_group == NULL) {
+    ESP_LOGE(TAG, "Could not create event group");
+    return 1;
+  }
+
+  s_retry_timer = xTimerCreate("wifi_retry",
+                               pdMS_TO_TICKS(WIFI_RETRY_INTERVAL_MS),
+                               pdFALSE,  // one-shot
+                               NULL, _retryTimerCallback);
+  if (s_retry_timer == NULL) {
+    ESP_LOGE(TAG, "Could not create retry timer");
+    return 1;
+  }
 
   esp_err_t err = esp_netif_init();
   if (err != ESP_OK) {
@@ -106,9 +144,9 @@ int wifi_initialize(const char* ssid, const char* password) {
     return 1;
   }
 
-  /* Waiting until either the connection is established (WIFI_CONNECTED_BIT) or
-   * connection failed for the maximum number of re-tries (WIFI_FAIL_BIT). The
-   * bits are set by event_handler() (see above) */
+  /* Wait until either the connection is established (WIFI_CONNECTED_BIT) or
+   * the fast retries are used up (WIFI_FAIL_BIT). The bits are set by
+   * _wifiHandler() (see above). */
   EventBits_t bits = xEventGroupWaitBits(s_wifi_event_group,
                                          WIFI_CONNECTED_BIT | WIFI_FAIL_BIT,
                                          pdFALSE, pdFALSE, portMAX_DELAY);
@@ -116,11 +154,14 @@ int wifi_initialize(const char* ssid, const char* password) {
   /* xEventGroupWaitBits() returns the bits before the call returned, hence we
    * can test which event actually happened. */
   if (bits & WIFI_CONNECTED_BIT) {
-    ESP_LOGI(TAG, "connected to ap SSID:%s password:%s", ssid, password);
+    ESP_LOGI(TAG, "connected to SSID: %s", ssid);
     return 0;
   } else if (bits & WIFI_FAIL_BIT) {
-    ESP_LOGI(TAG, "Failed to connect to SSID:%s, password:%s", ssid, password);
-    return 1;
+    // Not fatal: reconnection continues in the background, and callers retry
+    // their network requests.
+    ESP_LOGW(TAG, "could not connect to SSID: %s yet, will keep retrying",
+             ssid);
+    return 0;
   } else {
     ESP_LOGE(TAG, "Unexpected event");
     return 1;
@@ -128,6 +169,10 @@ int wifi_initialize(const char* ssid, const char* password) {
 }
 
 void wifi_shutdown() {
+  s_shutting_down = true;
+  if (s_retry_timer != NULL) {
+    xTimerStop(s_retry_timer, 0);
+  }
   esp_wifi_stop();
   esp_wifi_deinit();
 }

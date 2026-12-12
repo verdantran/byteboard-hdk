@@ -1,7 +1,10 @@
 // Modified by ByteBoard contributors, 2024: log free heap and PSRAM after each update
+// Modified by ByteBoard contributors, 2026: restart instead of halting if WiFi setup fails
 
 #include <assets.h>
+#include <esp_heap_caps.h>
 #include <esp_log.h>
+#include <esp_system.h>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 #include <freertos/timers.h>
@@ -34,9 +37,13 @@ void app_main(void) {
   esp_register_shutdown_handler(&display_shutdown);
 
   // Setup WiFi.
+  // Only fails on setup errors; if the network just isn't reachable yet it
+  // keeps reconnecting in the background. A setup error is unlikely to fix
+  // itself, so restart rather than sit with no network forever.
   if (wifi_initialize(TIDBYT_WIFI_SSID, TIDBYT_WIFI_PASSWORD)) {
-    ESP_LOGE(TAG, "failed to initialize WiFi");
-    return;
+    ESP_LOGE(TAG, "failed to initialize WiFi, restarting in 5 s");
+    vTaskDelay(pdMS_TO_TICKS(5000));
+    esp_restart();
   }
   esp_register_shutdown_handler(&wifi_shutdown);
 

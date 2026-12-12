@@ -1,4 +1,5 @@
 // Modified by ByteBoard contributors, 2024: more detailed logging on response buffer allocation failure
+// Modified by ByteBoard contributors, 2026: fix double free on oversized responses; reject non-200 responses
 
 #include <esp_crt_bundle.h>
 #include <esp_http_client.h>
@@ -6,7 +7,9 @@
 #include <esp_netif.h>
 #include <esp_system.h>
 #include <esp_tls.h>
+#include <stdbool.h>
 #include <stdlib.h>
+#include <string.h>
 
 static const char* TAG = "remote";
 
@@ -15,10 +18,11 @@ struct remote_state {
   size_t len;
   size_t size;
   size_t max;
+  bool failed;  // set once the buffer is dropped; later data is ignored
 };
 
-#define HTTP_BUFFER_SIZE_MAX 512 * 1024
-#define HTTP_BUFFER_SIZE_DEFAULT 32 * 1024
+#define HTTP_BUFFER_SIZE_MAX (512 * 1024)
+#define HTTP_BUFFER_SIZE_DEFAULT (32 * 1024)
 
 #define MAX(a, b) (((a) > (b)) ? (a) : (b))
 #define MIN(a, b) (((a) < (b)) ? (a) : (b))
@@ -54,6 +58,12 @@ static esp_err_t _httpCallback(esp_http_client_event_t* event) {
 
       struct remote_state* state = (struct remote_state*)event->user_data;
 
+      // The HTTP client ignores our return value and keeps delivering data,
+      // so once we've given up on this response, drop the rest of it.
+      if (state->failed) {
+        break;
+      }
+
       // If needed, resize the buffer to fit the new data
       if (event->data_len + state->len > state->size) {
         // Determine new size
@@ -63,6 +73,8 @@ static esp_err_t _httpCallback(esp_http_client_event_t* event) {
           ESP_LOGE(TAG, "Response size exceeds allowed max (%d bytes)",
                    state->max);
           free(state->buf);
+          state->buf = NULL;
+          state->failed = true;
           err = ESP_ERR_NO_MEM;
           break;
         }
@@ -73,6 +85,8 @@ static esp_err_t _httpCallback(esp_http_client_event_t* event) {
           ESP_LOGE(TAG, "Resizing response buffer failed (%d bytes)", state->size);
           ESP_LOGI(TAG, "Available heap : %d bytes", esp_get_free_heap_size());
           free(state->buf);
+          state->buf = NULL;
+          state->failed = true;
           err = ESP_ERR_NO_MEM;
           break;
         }
@@ -80,7 +94,7 @@ static esp_err_t _httpCallback(esp_http_client_event_t* event) {
       }
 
       // Copy over the new data
-      memcpy(state->buf + state->len, event->data, event->data_len);
+      memcpy((uint8_t*)state->buf + state->len, event->data, event->data_len);
       state->len += event->data_len;
       break;
 
@@ -92,11 +106,11 @@ static esp_err_t _httpCallback(esp_http_client_event_t* event) {
       ESP_LOGD(TAG, "HTTP_EVENT_DISCONNECTED");
 
       int mbedtlsErr = 0;
-      esp_err_t err =
+      esp_err_t tlsErr =
           esp_tls_get_and_clear_last_error(event->data, &mbedtlsErr, NULL);
-      if (err != ESP_OK) {
-        ESP_LOGE(TAG, "HTTP error - %s (mbedtls: 0x%x)", esp_err_to_name(err),
-                 mbedtlsErr);
+      if (tlsErr != ESP_OK) {
+        ESP_LOGE(TAG, "HTTP error - %s (mbedtls: 0x%x)",
+                 esp_err_to_name(tlsErr), mbedtlsErr);
       }
       break;
   }
@@ -111,6 +125,7 @@ int remote_get(const char* url, uint8_t** buf, size_t* len) {
       .len = 0,
       .size = HTTP_BUFFER_SIZE_DEFAULT,
       .max = HTTP_BUFFER_SIZE_MAX,
+      .failed = false,
   };
 
   if (state.buf == NULL) {
@@ -128,14 +143,39 @@ int remote_get(const char* url, uint8_t** buf, size_t* len) {
   };
 
   esp_http_client_handle_t http = esp_http_client_init(&config);
+  if (http == NULL) {
+    ESP_LOGE(TAG, "couldn't initialize HTTP client");
+    free(state.buf);
+    return 1;
+  }
 
   // Do the request
   esp_err_t err = esp_http_client_perform(http);
   if (err != ESP_OK) {
     ESP_LOGE(TAG, "couldn't reach %s: %s", url, esp_err_to_name(err));
-    if (state.buf != NULL) {
-      free(state.buf);
-    }
+    free(state.buf);  // NULL if the callback already freed it
+    esp_http_client_cleanup(http);
+    return 1;
+  }
+
+  // The response was too large or we ran out of memory part way through.
+  if (state.failed) {
+    esp_http_client_cleanup(http);
+    return 1;
+  }
+
+  // Anything other than 200 is not an image (e.g. a 404 or 500 error page).
+  int status = esp_http_client_get_status_code(http);
+  if (status != 200) {
+    ESP_LOGE(TAG, "unexpected HTTP status %d from %s", status, url);
+    free(state.buf);
+    esp_http_client_cleanup(http);
+    return 1;
+  }
+
+  if (state.len == 0) {
+    ESP_LOGE(TAG, "empty response from %s", url);
+    free(state.buf);
     esp_http_client_cleanup(http);
     return 1;
   }
