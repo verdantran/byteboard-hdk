@@ -3,6 +3,7 @@
 // Modified by ByteBoard contributors, 2026: boot splash, transitions, finish a full loop before switching, skip unchanged images
 // Modified by ByteBoard contributors, 2026: playback options from the server, readiness for the next image, show-now
 // Modified by ByteBoard contributors, 2026: splash styles and a padlock finale; log late frames
+// Modified by ByteBoard contributors, 2026: pairing animation in place of the splash on the first start after pairing
 
 #include <esp_log.h>
 #include <freertos/FreeRTOS.h>
@@ -66,8 +67,16 @@ static volatile TickType_t s_lock_since = 0;
 // The splash style (enum effects_splash).
 static volatile int s_splash = EFFECTS_SPLASH_PLASMA;
 
-// A replay of the splash finale requested over USB (gfx_demo_lock).
+// The pairing animation replaces the splash (gfx_set_pairing): the pinned
+// certificate's fingerprint, which the digits settle into.
+static volatile bool s_pairing = false;
+static uint8_t s_pair_fp[32];
+
+// A replay of the splash finale requested over USB (gfx_demo_lock), or of
+// the pairing animation (gfx_demo_pairing).
 static volatile int s_demo_state = EFFECTS_LOCK_NONE;
+static volatile bool s_demo_pairing = false;
+static uint8_t s_demo_fp[32];
 static volatile bool s_demo_pending = false;
 
 // What's on the panel, for gfx_ready_for_next. Guarded by s_play_lock.
@@ -141,9 +150,15 @@ void gfx_set_lock(int state) {
 // While the padlock's animation plays, the splash stays up.
 static bool lock_holds_splash(void) {
   int state = s_lock_state;
-  return state != EFFECTS_LOCK_NONE &&
-         xTaskGetTickCount() - s_lock_since <
-             pdMS_TO_TICKS(effects_lock_duration((enum effects_lock)state));
+  if (state == EFFECTS_LOCK_NONE) return false;
+  uint32_t ms = s_pairing ? effects_pairing_duration()
+                          : effects_lock_duration((enum effects_lock)state);
+  return xTaskGetTickCount() - s_lock_since < pdMS_TO_TICKS(ms);
+}
+
+void gfx_set_pairing(const unsigned char fp[32]) {
+  memcpy(s_pair_fp, fp, sizeof(s_pair_fp));
+  s_pairing = true;
 }
 
 void gfx_set_splash(int kind) {
@@ -152,13 +167,41 @@ void gfx_set_splash(int kind) {
 
 void gfx_demo_lock(int state) {
   s_demo_state = state;
+  s_demo_pairing = false;
   s_demo_pending = true;
+}
+
+void gfx_demo_pairing(const unsigned char fp[32]) {
+  memcpy(s_demo_fp, fp, sizeof(s_demo_fp));
+  s_demo_pairing = true;
+  s_demo_pending = true;
+}
+
+// Plays the pairing animation once: the digits churn for a while, as while
+// connecting, then settle as if the server had just accepted the device.
+static void play_demo_pairing(void) {
+  ESP_LOGI(TAG, "Demo: pairing animation");
+  const uint32_t before = 2500;
+  uint32_t total = before + effects_pairing_duration();
+  TickType_t start = xTaskGetTickCount(), tick = start;
+  for (;;) {
+    uint32_t ms = (xTaskGetTickCount() - start) * portTICK_PERIOD_MS;
+    if (ms >= total || s_demo_pending) break;
+    effects_pairing(s_frame, s_demo_fp, ms,
+                    ms >= before ? (int32_t)(ms - before) : -1);
+    show(s_frame);
+    xTaskDelayUntil(&tick, pdMS_TO_TICKS(GFX_SPLASH_FRAME_MS));
+  }
 }
 
 // Plays the splash and its padlock finale once, then returns.
 static void play_demo(void) {
   int state = s_demo_state;
   s_demo_pending = false;
+  if (s_demo_pairing) {
+    play_demo_pairing();
+    return;
+  }
   ESP_LOGI(TAG, "Demo: %s splash with %s padlock",
            effects_splash_name((enum effects_splash)s_splash),
            state == EFFECTS_LOCK_SECURE ? "secure" : "insecure");
@@ -462,9 +505,18 @@ static void gfx_loop(void *arg) {
     if (webp == NULL) {
       TickType_t now = xTaskGetTickCount();
       uint32_t ms = (now - splashStart) * portTICK_PERIOD_MS;
-      effects_splash((enum effects_splash)s_splash, s_frame, ms);
-      effects_lock(s_frame, (enum effects_lock)s_lock_state,
-                   (now - s_lock_since) * portTICK_PERIOD_MS);
+      if (s_pairing) {
+        // The digits settle once the server has accepted the device.
+        int32_t paired_ms =
+            s_lock_state == EFFECTS_LOCK_SECURE
+                ? (int32_t)((now - s_lock_since) * portTICK_PERIOD_MS)
+                : -1;
+        effects_pairing(s_frame, s_pair_fp, ms, paired_ms);
+      } else {
+        effects_splash((enum effects_splash)s_splash, s_frame, ms);
+        effects_lock(s_frame, (enum effects_lock)s_lock_state,
+                     (now - s_lock_since) * portTICK_PERIOD_MS);
+      }
       show(s_frame);
       xTaskDelayUntil(&splashTick, pdMS_TO_TICKS(GFX_SPLASH_FRAME_MS));
       continue;

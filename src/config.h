@@ -44,6 +44,18 @@ bool config_is_complete(const struct device_config *cfg);
 // server sets it; it's kept so the next boot shows it before connecting.
 int config_save_splash(const char *name);
 
+// Whether the server has accepted this device since it was last paired.
+// False on the first start after pairing (and after a firmware update from a
+// version that didn't record it), which is when the pairing animation plays.
+bool config_pairing_confirmed(void);
+
+// Records that the server accepted the device. Setting the server, token or
+// certificate again clears it.
+int config_confirm_pairing(void);
+
+// The SHA-256 of a PEM certificate, as 32 bytes. Returns 0 on success.
+int config_cert_fingerprint(const char *pem, unsigned char out[32]);
+
 // Starts a background task that accepts setup commands over the USB serial
 // port. Type "help" for the list of commands.
 int config_console_start(void);

@@ -3,6 +3,7 @@
 #include <ctype.h>
 #include <driver/usb_serial_jtag.h>
 #include <esp_log.h>
+#include <esp_random.h>
 #include <esp_system.h>
 #include <esp_vfs_dev.h>
 #include <freertos/FreeRTOS.h>
@@ -29,6 +30,7 @@ static const char *TAG = "config";
 #define KEY_TOKEN "token"
 #define KEY_CERT "cert"
 #define KEY_SPLASH "splash"
+#define KEY_CONFIRMED "confirmed"  // set once the server accepts the pairing
 
 #define TOKEN_PREFIX "bbd_"
 
@@ -103,6 +105,27 @@ static void fingerprint(const unsigned char *der, size_t len, char out[96]) {
   for (int i = 0; i < 32; i++) {
     sprintf(out + i * 3, i < 31 ? "%02X:" : "%02X", sum[i]);
   }
+}
+
+int config_cert_fingerprint(const char *pem, unsigned char out[32]) {
+  mbedtls_x509_crt crt;
+  mbedtls_x509_crt_init(&crt);
+  int ret = mbedtls_x509_crt_parse(&crt, (const unsigned char *)pem,
+                                   strlen(pem) + 1);
+  if (ret == 0) {
+    mbedtls_sha256(crt.raw.p, crt.raw.len, out, 0);
+  }
+  mbedtls_x509_crt_free(&crt);
+  return ret != 0;
+}
+
+bool config_pairing_confirmed(void) {
+  nvs_handle_t nvs;
+  if (nvs_open(NVS_NAMESPACE, NVS_READONLY, &nvs) != ESP_OK) return false;
+  char value[4];
+  int failed = load_str(nvs, KEY_CONFIRMED, value, sizeof(value));
+  nvs_close(nvs);
+  return !failed && value[0] != '\0';
 }
 
 // Fingerprint of a stored PEM certificate, or 1 if it doesn't parse.
@@ -228,6 +251,16 @@ static esp_err_t save(const char *key, const char *value) {
   return err;
 }
 
+int config_confirm_pairing(void) { return save(KEY_CONFIRMED, "1") != ESP_OK; }
+
+// A change to what the device is paired with means the server hasn't
+// accepted it yet: the next start shows the pairing animation.
+static void pairing_changed(void) {
+  if (save(KEY_CONFIRMED, "") != ESP_OK) {
+    ESP_LOGW(TAG, "Could not reset the pairing state");
+  }
+}
+
 int config_save_splash(const char *name) {
   if (validate(KEY_SPLASH, name) != NULL) return 1;
   return save(KEY_SPLASH, name) != ESP_OK;
@@ -245,6 +278,7 @@ static void cmd_set_cert(const char *b64) {
     if (err != ESP_OK) {
       printf(REPLY_ERR "could not remove cert: %s\n", esp_err_to_name(err));
     } else {
+      pairing_changed();
       printf(REPLY_OK "cert removed\n");
     }
     return;
@@ -280,6 +314,7 @@ static void cmd_set_cert(const char *b64) {
     printf(REPLY_ERR "could not save cert: %s\n", esp_err_to_name(err));
     return;
   }
+  pairing_changed();
   char fp[96];
   fingerprint(der, der_len, fp);
   printf(REPLY_OK "cert saved, sha256 %s\n", fp);
@@ -300,6 +335,10 @@ static void cmd_set(const char *key, const char *value) {
   if (err != ESP_OK) {
     printf(REPLY_ERR "could not save %s: %s\n", key, esp_err_to_name(err));
     return;
+  }
+
+  if (strcmp(key, KEY_SERVER) == 0 || strcmp(key, KEY_TOKEN) == 0) {
+    pairing_changed();
   }
 
   if (strcmp(key, KEY_SPLASH) == 0 && strcmp(value, "random") != 0) {
@@ -336,6 +375,19 @@ static void cmd_show(void) {
   printf(REPLY_OK "complete: %s\n", config_is_complete(&cfg) ? "yes" : "no");
 }
 
+// "demo pairing": replays the pairing animation with the stored
+// certificate's fingerprint, or random digits if there isn't one.
+static void cmd_demo_pairing(void) {
+  static struct device_config cfg;  // large (the cert); keep it off the stack
+  unsigned char fp[32];
+  if (config_load(&cfg) || !cfg.cert[0] ||
+      config_cert_fingerprint(cfg.cert, fp)) {
+    esp_fill_random(fp, sizeof(fp));
+  }
+  gfx_demo_pairing(fp);
+  printf(REPLY_OK "playing\n");
+}
+
 static void cmd_clear(void) {
   nvs_handle_t nvs;
   esp_err_t err = nvs_open(NVS_NAMESPACE, NVS_READWRITE, &nvs);
@@ -365,6 +417,7 @@ static void cmd_help(void) {
   printf(REPLY_OK "  set splash <style>    plasma, greyscale, ripples, starfield, fire, random\n");
   printf(REPLY_OK "  set <key>             (no value) removes url/server/token/cert/splash\n");
   printf(REPLY_OK "  demo secure|insecure  replay the splash's padlock finale\n");
+  printf(REPLY_OK "  demo pairing          replay the pairing animation\n");
   printf(REPLY_OK "  clear                 erase all settings\n");
   printf(REPLY_OK "  reboot                restart to apply changes\n");
 }
@@ -395,6 +448,8 @@ static void handle_line(char *line) {
     gfx_demo_lock(strcmp(line, "demo secure") == 0 ? EFFECTS_LOCK_SECURE
                                                    : EFFECTS_LOCK_INSECURE);
     printf(REPLY_OK "playing\n");
+  } else if (strcmp(line, "demo pairing") == 0) {
+    cmd_demo_pairing();
   } else if (strcmp(line, "reboot") == 0) {
     printf(REPLY_OK "rebooting\n");
     fflush(stdout);

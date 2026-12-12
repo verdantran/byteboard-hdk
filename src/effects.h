@@ -51,6 +51,24 @@ uint32_t effects_lock_duration(enum effects_lock state);
 // Draws the padlock over a splash frame, t_ms after it entered this state.
 void effects_lock(uint8_t *out, enum effects_lock state, uint32_t t_ms);
 
+// The pairing animation, shown in place of the splash on the first start
+// after the device is paired, and drawn from the time alone like the splash.
+// Hex digits churn across the panel while the device connects. Once the
+// server has accepted the device's token over the pinned certificate, they
+// settle column by column into that certificate's SHA-256 fingerprint, then
+// dissolve into a padlock and "PAIRED". The dashboard's pairing dialog shows
+// the same sequence (web/src/lib/pairing.js in ByteBoardAPI).
+//
+// fp is the fingerprint (32 bytes). t_ms is the time since the animation
+// started; paired_ms is the time since the server accepted the device, or
+// negative while it hasn't yet.
+void effects_pairing(uint8_t *out, const uint8_t fp[32], uint32_t t_ms,
+                     int32_t paired_ms);
+
+// How long the animation runs after the server accepts the device; the first
+// image waits for it.
+uint32_t effects_pairing_duration(void);
+
 // Picks a transition at random.
 enum effects_transition effects_random_transition(void);
 

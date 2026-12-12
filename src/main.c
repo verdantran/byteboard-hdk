@@ -3,6 +3,7 @@
 // Modified by ByteBoard contributors, 2026: apply the brightness the server asks for
 // Modified by ByteBoard contributors, 2026: splash drawn in code instead of the bundled image
 // Modified by ByteBoard contributors, 2026: run as a paired device when paired; splash style and padlock finale
+// Modified by ByteBoard contributors, 2026: pairing animation on the first start after pairing
 
 #include <esp_heap_caps.h>
 #include <esp_log.h>
@@ -55,6 +56,15 @@ void app_main(void) {
                    ? (int)(esp_random() % EFFECTS_SPLASH_COUNT)
                    : effects_splash_from_name(s_config.splash);
   gfx_set_splash(splash >= 0 ? splash : EFFECTS_SPLASH_PLASMA);
+
+  // The first start after pairing shows the pairing animation instead, until
+  // the server has accepted the device.
+  if (config_is_paired(&s_config) && !config_pairing_confirmed()) {
+    unsigned char fp[32];
+    if (!config_cert_fingerprint(s_config.cert, fp)) {
+      gfx_set_pairing(fp);
+    }
+  }
 
   // Setup the display.
   if (gfx_initialize()) {

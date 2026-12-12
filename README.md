@@ -1,4 +1,4 @@
-<!-- Modified by ByteBoard contributors, 2026: rewritten for the MatrixPortal S3 fork; pairing with a ByteBoard server; splash styles -->
+<!-- Modified by ByteBoard contributors, 2026: rewritten for the MatrixPortal S3 fork; pairing with a ByteBoard server; splash styles; pairing animation -->
 # Hardware Development Kit (ByteBoard fork)
 [![Build](https://img.shields.io/github/actions/workflow/status/verdantran/byteboard-hdk/build.yaml?branch=main&style=flat-square)](https://github.com/verdantran/byteboard-hdk/actions/workflows/build.yaml)
 
@@ -75,6 +75,14 @@ asked; it isn't shown. Use `--unpair` to go back to the image URL.
   green pulse; over plain `http://` it stays open and turns red. Then the first
   image comes in. Type `demo secure` or `demo insecure` in a serial monitor to
   see either again.
+- The first start after pairing shows the pairing animation instead of the
+  splash: hex digits churn across the panel while the device connects. Once
+  the server has accepted the device's token over the pinned certificate, the
+  digits settle, column by column, into that certificate's SHA-256
+  fingerprint (the one you checked when pairing), then dissolve into a green
+  padlock and "PAIRED" before the first image comes in. If the server can't be
+  reached or rejects the token, the digits keep churning. Later starts show
+  the usual splash. Type `demo pairing` in a serial monitor to see it again.
 - Unpaired, the device downloads the image URL every 10 seconds. A different
   image replaces the current one only after the current one has played through
   at least once (so long animations aren't cut short), up to a limit of 60

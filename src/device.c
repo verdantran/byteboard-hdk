@@ -52,9 +52,30 @@ static EventGroupHandle_t s_events;
 static char s_url_events[CONFIG_SERVER_MAX_LEN + 64];
 static char s_url_next[CONFIG_SERVER_MAX_LEN + 32];
 
+// True from the first start after pairing until the server accepts this
+// device's token. The pairing animation is on the panel meanwhile.
+static volatile bool s_fresh;
+
 // The first response from the server proves TLS against the pinned
-// certificate worked: close the padlock on the splash.
-static void secured(void) { gfx_set_lock(EFFECTS_LOCK_SECURE); }
+// certificate worked: close the padlock on the splash. A freshly paired
+// device waits for more than that: see accepted().
+static void secured(void) {
+  if (!s_fresh) gfx_set_lock(EFFECTS_LOCK_SECURE);
+}
+
+// The server answered a request made with this device's token, so the
+// pairing works end to end. On a freshly paired device this is what lets the
+// pairing animation finish, and it's remembered so later starts show the
+// usual splash.
+static void accepted(void) {
+  gfx_set_lock(EFFECTS_LOCK_SECURE);
+  if (!s_fresh) return;
+  s_fresh = false;
+  ESP_LOGI(TAG, "The server accepted this device: paired");
+  if (config_confirm_pairing()) {
+    ESP_LOGE(TAG, "Could not record that pairing succeeded");
+  }
+}
 
 // The splash style the server last asked for ("" until it says).
 static char s_splash[CONFIG_SPLASH_MAX_LEN + 1];
@@ -198,6 +219,7 @@ static void events_task(void *arg) {
                       &have_advance)) {
         wait_ms = retry_ms;
       } else {
+        accepted();
         retry_ms = RETRY_MIN_MS;
       }
     } else if (resp.status == 401) {
@@ -243,6 +265,7 @@ static int fetch_next(bool now) {
   int wait = s_dwell_ms;
   switch (resp.status) {
     case 200:
+      accepted();
       ESP_LOGI(TAG, "Downloaded webp (%d bytes)", resp.len);
       ESP_LOGI(TAG, "Available heap : %d bytes | psram : %d bytes ",
                esp_get_free_heap_size(),
@@ -250,6 +273,7 @@ static int fetch_next(bool now) {
       gfx_update_ex(resp.body, resp.len, now);
       break;
     case 204:
+      accepted();
       ESP_LOGW(TAG, "The server has no apps to show");
       break;
     case 401:
@@ -266,6 +290,7 @@ static int fetch_next(bool now) {
 
 void device_run(const struct device_config *cfg) {
   s_cfg = cfg;
+  s_fresh = !config_pairing_confirmed();
   snprintf(s_url_next, sizeof(s_url_next), "%s/api/device/next", cfg->server);
   ESP_LOGI(TAG, "Paired with %s", cfg->server);
 

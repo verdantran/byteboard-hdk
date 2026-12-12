@@ -3,6 +3,7 @@
 #include <esp_random.h>
 #include <math.h>
 #include <stdbool.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define W DISPLAY_WIDTH
@@ -455,6 +456,156 @@ void effects_lock(uint8_t *out, enum effects_lock state, uint32_t t_ms) {
         }
       }
     }
+  }
+}
+
+// --- pairing
+
+// 3x5 hex digits, one string per row.
+static const char *const s_hex3[16][5] = {
+    {"###", "#.#", "#.#", "#.#", "###"}, {".#.", "##.", ".#.", ".#.", "###"},
+    {"###", "..#", "###", "#..", "###"}, {"###", "..#", ".##", "..#", "###"},
+    {"#.#", "#.#", "###", "..#", "..#"}, {"###", "#..", "###", "..#", "###"},
+    {"###", "#..", "###", "#.#", "###"}, {"###", "..#", ".#.", ".#.", ".#."},
+    {"###", "#.#", "###", "#.#", "###"}, {"###", "#.#", "###", "..#", "###"},
+    {".#.", "#.#", "###", "#.#", "#.#"}, {"##.", "#.#", "##.", "#.#", "##."},
+    {".##", "#..", "#..", "#..", ".##"}, {"##.", "#.#", "#.#", "#.#", "##."},
+    {"###", "#..", "##.", "#..", "###"}, {"###", "#..", "##.", "#..", "#.."},
+};
+
+// "PAIRED" in 5x7 letters.
+static const char *const s_paired5[6][7] = {
+    {"####.", "#...#", "#...#", "####.", "#....", "#....", "#...."},  // P
+    {".###.", "#...#", "#...#", "#####", "#...#", "#...#", "#...#"},  // A
+    {".###.", "..#..", "..#..", "..#..", "..#..", "..#..", ".###."},  // I
+    {"####.", "#...#", "#...#", "####.", "#.#..", "#..#.", "#...#"},  // R
+    {"#####", "#....", "#....", "####.", "#....", "#....", "#####"},  // E
+    {"####.", "#...#", "#...#", "#...#", "#...#", "#...#", "####."},  // D
+};
+
+// 16 columns of 4 pixels and 4 rows of 7 hold all 64 digits of a SHA-256.
+#define PAIR_COLS 16
+#define PAIR_ROWS 4
+#define PAIR_CELL_W 4
+#define PAIR_CELL_H 7
+#define PAIR_TOP 3
+
+// Timeline, from when the server accepts the device.
+#define PAIR_SETTLE_MS 1500    // the last column settles
+#define PAIR_HOLD_MS 2500      // the fingerprint stays up, green
+#define PAIR_DISSOLVE_MS 700   // then dissolves into the padlock
+#define PAIR_REST_MS 900       // a moment to see it before the first image
+
+static const uint8_t s_amber[3] = {255, 176, 32};
+static const uint8_t s_mint[3] = {61, 220, 151};
+static const uint8_t s_white[3] = {232, 232, 234};
+
+uint32_t effects_pairing_duration(void) {
+  return PAIR_HOLD_MS + PAIR_DISSOLVE_MS + PAIR_REST_MS;
+}
+
+static void put_px(uint8_t *out, int x, int y, const uint8_t *rgb, int k256) {
+  if (x < 0 || x >= W || y < 0 || y >= H) return;
+  uint8_t *p = &out[(y * W + x) * 3];
+  for (int c = 0; c < 3; c++) p[c] = (uint8_t)((rgb[c] * k256) >> 8);
+}
+
+// The padlock and "PAIRED" the animation ends on.
+static void pairing_end(uint8_t *out) {
+  memset(out, 0, PIXELS * 3);
+  // Shackle: the top half of a ring, then its two legs.
+  for (int j = -5; j <= 0; j++) {
+    for (int i = -5; i <= 5; i++) {
+      float d = sqrtf((float)(i * i + j * j));
+      if (d <= 5.3f && d > 2.8f) put_px(out, 14 + i, 13 + j, s_mint, 256);
+    }
+  }
+  for (int y = 13; y < 16; y++) {
+    for (int x = 0; x < 2; x++) {
+      put_px(out, 9 + x, y, s_mint, 256);
+      put_px(out, 18 + x, y, s_mint, 256);
+    }
+  }
+  // Body, with a keyhole.
+  static const uint8_t hole[3] = {29, 29, 33};
+  for (int y = 16; y < 26; y++) {
+    for (int x = 7; x < 22; x++) {
+      bool keyhole = x >= 13 && x < 16 && y >= 19 && y < 22;
+      put_px(out, x, y, keyhole ? hole : s_mint, 256);
+    }
+  }
+  for (int n = 0; n < 6; n++) {
+    for (int y = 0; y < 7; y++) {
+      for (int x = 0; x < 5; x++) {
+        if (s_paired5[n][y][x] == '#') {
+          put_px(out, 26 + n * 6 + x, 14 + y, s_white, 256);
+        }
+      }
+    }
+  }
+}
+
+void effects_pairing(uint8_t *out, const uint8_t fp[32], uint32_t t_ms,
+                     int32_t paired_ms) {
+  init_tables();
+  if (paired_ms >= PAIR_HOLD_MS + PAIR_DISSOLVE_MS) {
+    pairing_end(out);
+    return;
+  }
+  memset(out, 0, PIXELS * 3);
+  int fade = splash_fade(t_ms);
+  // A brighter band crosses left to right every 2.6 s; in 1/16ths of a column.
+  int sweep = (int)((t_ms % 2600) * ((PAIR_COLS + 6) * 16) / 2600) - 3 * 16;
+
+  for (int row = 0; row < PAIR_ROWS; row++) {
+    for (int col = 0; col < PAIR_COLS; col++) {
+      int i = row * PAIR_COLS + col;
+      // Columns settle left to right, each row a beat after the one above.
+      int32_t settle_at =
+          col * (PAIR_SETTLE_MS - 240) / (PAIR_COLS - 1) + row * 60;
+      int digit, level;
+      const uint8_t *rgb;
+      if (paired_ms >= settle_at) {
+        uint8_t byte = fp[i / 2];
+        digit = i % 2 == 0 ? byte >> 4 : byte & 15;
+        int32_t age = paired_ms - settle_at;
+        rgb = age < 140 ? s_white : s_mint;
+        level = age < 400 ? 256 : 210;
+      } else {
+        // Each digit changes at its own pace, faster when it's about to
+        // settle, and is brightest just after it changes.
+        bool near = paired_ms >= 0 && settle_at - paired_ms < 320;
+        uint32_t h = hash32((uint32_t)i + 1);
+        uint32_t period = near ? 70 : 240 + h % 520;
+        uint32_t t = t_ms + (h >> 8) % period;
+        digit = (int)(hash32((uint32_t)i * 7919u + t / period) & 15);
+        int since = (int)(t % period);
+        int heat = since >= 500 ? 0 : 256 - since * 256 / 500;
+        int away = abs(col * 16 + 8 - sweep);
+        int band = away >= 40 ? 0 : 256 - away * 256 / 40;
+        level = 56 + (heat * 140 >> 8) + (band * 90 >> 8) + (near ? 76 : 0);
+        if (level > 256) level = 256;
+        rgb = s_amber;
+      }
+      level = (level * fade) >> 8;
+      for (int y = 0; y < 5; y++) {
+        for (int x = 0; x < 3; x++) {
+          if (s_hex3[digit][y][x] == '#') {
+            put_px(out, col * PAIR_CELL_W + x, PAIR_TOP + row * PAIR_CELL_H + y,
+                   rgb, level);
+          }
+        }
+      }
+    }
+  }
+  if (paired_ms < PAIR_HOLD_MS) return;
+
+  // Dissolve pixel by pixel into the padlock.
+  static uint8_t end[PIXELS * 3];
+  pairing_end(end);
+  int threshold = (paired_ms - PAIR_HOLD_MS) * 256 / PAIR_DISSOLVE_MS;
+  for (int p = 0; p < PIXELS; p++) {
+    if (s_noise[p] < threshold) memcpy(&out[p * 3], &end[p * 3], 3);
   }
 }
 

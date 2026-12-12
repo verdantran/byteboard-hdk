@@ -1,5 +1,6 @@
 // Modified by ByteBoard contributors, 2026: no splash image argument (the splash is drawn in code); gfx_update returns int
 // Modified by ByteBoard contributors, 2026: playback options, readiness for the next image, show-now; splash styles and padlock
+// Modified by ByteBoard contributors, 2026: pairing animation in place of the splash
 
 #pragma once
 
@@ -47,5 +48,14 @@ void gfx_set_splash(int kind);
 // Replays the splash with the padlock finale for state, then returns to the
 // current image. For seeing both versions without changing settings.
 void gfx_demo_lock(int state);
+
+// Shows the pairing animation in place of the splash, for the first start
+// after pairing. fp is the pinned certificate's SHA-256 (32 bytes). The
+// digits churn until gfx_set_lock(EFFECTS_LOCK_SECURE), then settle into it.
+// Call before gfx_initialize.
+void gfx_set_pairing(const unsigned char fp[32]);
+
+// Replays the pairing animation, then returns to the current image.
+void gfx_demo_pairing(const unsigned char fp[32]);
 
 void gfx_shutdown();
