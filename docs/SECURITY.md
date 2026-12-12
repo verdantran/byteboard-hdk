@@ -4,7 +4,7 @@
 Please don't report security problems in public issues.
 
 Instead, report them privately through GitHub:
-[Report a vulnerability](https://github.com/verdantran/hdk/security/advisories/new).
+[Report a vulnerability](https://github.com/verdantran/byteboard-hdk/security/advisories/new).
 Include what you found, how to reproduce it, and which version (commit) is
 affected.
 

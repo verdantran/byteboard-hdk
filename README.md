@@ -1,6 +1,6 @@
 <!-- Modified by ByteBoard contributors, 2026: rewritten for the MatrixPortal S3 fork -->
 # Hardware Development Kit (ByteBoard fork)
-[![Build](https://img.shields.io/github/actions/workflow/status/verdantran/hdk/build.yaml?branch=main&style=flat-square)](https://github.com/verdantran/hdk/actions/workflows/build.yaml)
+[![Build](https://img.shields.io/github/actions/workflow/status/verdantran/byteboard-hdk/build.yaml?branch=main&style=flat-square)](https://github.com/verdantran/byteboard-hdk/actions/workflows/build.yaml)
 
 > **This is an unofficial fork of [tidbyt/hdk](https://github.com/tidbyt/hdk)**
 > for the Adafruit MatrixPortal S3. It is not affiliated with or endorsed by

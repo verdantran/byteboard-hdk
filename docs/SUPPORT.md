@@ -2,7 +2,7 @@
 # Support
 
 For questions, bugs or ideas, open an issue on
-[GitHub](https://github.com/verdantran/hdk/issues). Please include:
+[GitHub](https://github.com/verdantran/byteboard-hdk/issues). Please include:
 
 - what you expected and what happened instead,
 - the serial log (`pio device monitor`); it never contains your WiFi
