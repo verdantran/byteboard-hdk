@@ -1,4 +1,5 @@
 .pio
 sdkconfig.old
+sdkconfig.*.old
 .vscode
-.production
+__pycache__/
