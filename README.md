@@ -1,6 +1,10 @@
-<!-- Modified by ByteBoard contributors, 2026: rewritten for the MatrixPortal S3 fork; pairing with a ByteBoard server; splash styles; pairing animation -->
+<!-- Modified by ByteBoard contributors, 2026: rewritten for the MatrixPortal S3 fork; pairing with a ByteBoard server; splash styles; pairing animation; moved to verdantran/ByteBoard -->
 # Hardware Development Kit (ByteBoard fork)
 [![Build](https://img.shields.io/github/actions/workflow/status/verdantran/byteboard-hdk/build.yaml?branch=main&style=flat-square)](https://github.com/verdantran/byteboard-hdk/actions/workflows/build.yaml)
+
+> **This repository has moved.** The firmware now lives in the `firmware/` folder of
+> [verdantran/ByteBoard](https://github.com/verdantran/ByteBoard), together with the server. This repository is
+> archived and no longer updated.
 
 > **This is an unofficial fork of [tidbyt/hdk](https://github.com/tidbyt/hdk)**
 > for the Adafruit MatrixPortal S3. It is not affiliated with or endorsed by
